@@ -113,7 +113,10 @@ kbd {
   border: 1px solid var(--line-strong); border-radius: 5px; color: var(--ink-3);
   background: var(--bg-sunk);
 }
-code { font-family: var(--mono); font-size: .89em; background: var(--bg-sunk); padding: .1em .38em; border-radius: 5px; }
+/* anywhere, not break-word: only `anywhere` shrinks min-content width, so a long identifier
+   in inline code stops widening the grid column and the whole page with it. `pre` keeps
+   white-space: pre, which suppresses these break opportunities — blocks still scroll. */
+code { font-family: var(--mono); font-size: .89em; background: var(--bg-sunk); padding: .1em .38em; border-radius: 5px; overflow-wrap: anywhere; }
 
 .skip {
   position: absolute; left: -9999px; top: 0; z-index: 100;
@@ -530,7 +533,7 @@ code { font-family: var(--mono); font-size: .89em; background: var(--bg-sunk); p
      own block. The desktop rule above already does this. */
   .reader { grid-template-columns: minmax(0, 1fr); gap: 26px; }
   .aside { position: static; max-height: none; border-top: 1px solid var(--line); padding-top: 20px; }
-  .two-col { grid-template-columns: 1fr; }
+  .two-col { grid-template-columns: minmax(0, 1fr); }  /* same reason as .reader above */
 }
 @media (max-width: 720px) {
   .topbar-in { flex-wrap: wrap; padding: 10px 14px; gap: 10px; }
