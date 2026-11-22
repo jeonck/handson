@@ -4,10 +4,10 @@ name: Claude Scheduled
 # What a human recorded in the field always wins — the agent only fills the blanks.
 
 on:
-  schedule:
-    - cron: "0 21 * * *"   # 06:00 KST daily — topic of the day, if nothing was recorded
-    - cron: "0 22 * * 6"   # Sunday 07:00 KST (Sat 22:00 UTC) — weekly review
-    - cron: "0 23 1 * *"   # 2nd at 08:00 KST (1st 23:00 UTC) — standardize
+  # schedule:
+    # - cron: "0 21 * * *"   # 06:00 KST daily — topic of the day, if nothing was recorded
+    # - cron: "0 22 * * 6"   # Sunday 07:00 KST (Sat 22:00 UTC) — weekly review
+    # - cron: "0 23 1 * *"   # 2nd at 08:00 KST (1st 23:00 UTC) — standardize
   workflow_dispatch:
     inputs:
       skill:
