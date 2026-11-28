@@ -6,18 +6,25 @@ tags: [on-prem, storage, object-storage, s3, data-platform]
 stack: [kubernetes, garage, minio, trino, spark, cloudnative-pg, airflow]
 summary: Four install documents wire their S3 client against MinIO, written before the cluster's S3 decision changed to Garage on 2026-08-16. This runbook is the one substitution each of them needs — scheme, host:port, and credential source — done the same way everywhere, so it stops being re-derived per consumer and getting three of the four details right.
 source: standardize
-env:
-verified:
+env: Garage 2.3.0 on Longhorn 1.7.2 · Kubernetes 1.31.14 (kubeadm) · Spark 4.0.4 / Spark Operator 2.5.2 · CloudNativePG 1.30.0 + Barman Cloud Plugin 0.14.0 — Steps 2 and 3 run 2026-11-28 on 3× AWS EC2 t3.medium; Steps 1 and 4 not run
+verified: 2026-11-28
+verifiability: partial
+verifiability-note: Steps 2 (Spark) and 3 (CNPG) ran against Garage on Longhorn, as part of verifying those two documents rather than in this runbook's order. Steps 1 (Trino) and 4 (Airflow) have never run.
 duration: 60–90 min total, 15–25 min per consumer
 risk: medium
 ---
 
-> ⚠️ This runbook was synthesized from [[minio-object-storage-onprem]], [[garage-object-storage-onprem]],
+> **Half of this has run, and the half that ran was wrong in four places.** On 2026-11-28 Garage was
+> verified on Longhorn ([[garage-object-storage-onprem]]), and Spark and CloudNativePG were pointed at
+> it — Steps 2 and 3's substitutions, executed while verifying [[spark-on-k8s-onprem]] and
+> [[postgresql-cnpg-onprem]]. Step 2 as written **completed a job that wrote no data**; both steps
+> needed a region setting this runbook did not have. Both are corrected below. Steps 1 (Trino) and 4
+> (Airflow) have still never run; their region line is corrected from what the server did to the other
+> clients, not from a run. See [Where this bit us](#where-this-bit-us).
+>
+> Synthesized originally from [[minio-object-storage-onprem]], [[garage-object-storage-onprem]],
 > [[trino-query-engine-onprem]], [[spark-on-k8s-onprem]], [[postgresql-cnpg-onprem]] and
-> [[airflow-orchestration-onprem]]. **Nobody has executed it in this order yet** — Garage itself is
-> only partly verified ([[garage-object-storage-onprem]] ran on kind's local-path provisioner, not
-> Longhorn), and none of the four consumers below has been pointed at Garage even once. Fill in
-> `verified` after the first real run, against Longhorn, not kind.
+> [[airflow-orchestration-onprem]].
 
 Run this once per workload, any time a document still shows a MinIO-shaped S3 client block:
 `https://`, a `.minio.` hostname, port `9000`, or a credential created with `mc`. That block was
@@ -43,10 +50,17 @@ hostname alone still leaves a broken client:
 | Host : port | `<service>.<minio-ns>.svc.cluster.local:9000` | `<service>.<garage-ns>.svc.cluster.local:3900` — confirm both the Service name and the port from the live chart, same caveat [[garage-object-storage-onprem]] §6 gives for its own install: the port is "one value here most likely to differ" |
 | CA trust | required — the internal CA has to be in the client's truststore/connection extra, or the handshake fails `PKIX path building failed` ([[spark-on-k8s-onprem]] §4.3) or the operator's barman-cloud trust setting has to carry it ([[postgresql-cnpg-onprem]] §3) | **not needed in-cluster.** Dropping it is not a shortcut, it is the endpoint having nothing to trust |
 | Credential issuance | `mc admin user add` + `mc admin policy create/attach` against a JSON bucket policy ([[minio-object-storage-onprem]] §6) | `garage key create <KEY_NAME>` + `garage bucket allow --read --write <BUCKET> --key <KEY_NAME>` — **Garage has no bucket-policy endpoints at all**; a procedure written against `PutBucketPolicy` cannot be re-pointed, only rewritten ([[garage-object-storage-onprem]] §7, [[s3-object-storage-options]] §API-coverage) |
+| Signing region | MinIO ignores it, so any filler worked | **`garage`, exactly.** The chart writes `s3_region = "garage"`, and Garage rejects a request signed for any other region with a `400` the client cannot explain — observed 2026-11-28 for barman-cloud (`us-east-1`), S3A (`us-east-2`) and Longhorn (`us-east-1`) |
 
 Everything else — path-style addressing, the shape of a Kubernetes Secret holding an access key and
 secret, the S3A/JDBC/connection-extra property names each runtime uses — carries over unchanged. The
-four properties above are the whole substitution.
+five properties above are the whole substitution.
+
+When a re-pointed client gets a bare `400`, the reason is in Garage's log, not the client's:
+
+```bash
+kubectl -n garage logs garage-0 -c garage | grep 'unexpected scope'
+```
 
 ---
 
@@ -58,8 +72,9 @@ four properties above are the whole substitution.
 kubectl -n garage get statefulset,pod,svc
 ```
 
-Confirm the Service name and the port carrying the S3 API (3900 on the 2026-08-17 run, in a release
-named `garage` in a namespace named `garage` — do not assume those are this cluster's names):
+Confirm the Service name and the port carrying the S3 API (3900 on the 2026-08-17 and 2026-11-28
+runs, in a release named `garage` in a namespace named `garage` — do not assume those are this
+cluster's names):
 
 ```bash
 kubectl -n garage get svc -o wide
@@ -100,7 +115,7 @@ Replace with:
 
 ```text
 s3.endpoint=http://<GARAGE_SERVICE>.<GARAGE_NS>.svc.cluster.local:3900
-s3.region=us-east-1
+s3.region=garage
 s3.path-style-access=true
 s3.aws-access-key=${ENV:S3_ACCESS_KEY}
 s3.aws-secret-key=${ENV:S3_SECRET_KEY}
@@ -108,8 +123,9 @@ s3.aws-secret-key=${ENV:S3_SECRET_KEY}
 
 `s3.path-style-access=true` and the `${ENV:...}` indirection are unchanged — both are properties of
 the Trino S3 filesystem client, not of which S3-compatible server is on the other end.
-`s3.region=us-east-1` is carried over as the same filler value; **not confirmed that Garage needs
-it at all** — see Follow-ups.
+`s3.region=garage`, not the `us-east-1` filler this step first carried over: Garage checks the
+region, and rejected three other clients signing for AWS regions on 2026-11-28. **Not run with
+Trino** — the value comes from the server's behaviour, not from a Trino run.
 
 ```bash
 kubectl -n trino rollout restart deployment
@@ -136,11 +152,27 @@ Replace with:
 ```yaml
 sparkConf:
   spark.hadoop.fs.s3a.endpoint: "http://<GARAGE_SERVICE>.<GARAGE_NS>.svc.cluster.local:3900"
+  spark.hadoop.fs.s3a.endpoint.region: "garage"
   spark.hadoop.fs.s3a.path.style.access: "true"
   spark.hadoop.fs.s3a.connection.ssl.enabled: "false"
-  spark.hadoop.fs.s3a.aws.credentials.provider: "org.apache.hadoop.fs.s3a.auth.EnvironmentVariableCredentialsProvider"
-  spark.hadoop.fs.s3a.committer.name: "directory"
+  spark.hadoop.fs.s3a.aws.credentials.provider: "software.amazon.awssdk.auth.credentials.EnvironmentVariableCredentialsProvider"
+  spark.hadoop.fs.s3a.committer.name: "magic"
 ```
+
+This is what ran on 2026-11-28 and wrote, then read back, 100,000 rows. Three lines differ from what
+this step first said, each for an observed reason:
+
+- **`committer.name: "magic"`, not `"directory"`.** With `directory` the job reached `COMPLETED` and
+  left a `_SUCCESS` reading `"success":true`, `"filenames":[]` — and no parquet. The staging
+  committers hand task output to the job committer through the cluster's default filesystem; with no
+  HDFS that is each pod's local disk, so the driver never saw what executors staged.
+- **The SDK v2 credentials provider.** `org.apache.hadoop.fs.s3a.auth.EnvironmentVariableCredentialsProvider`
+  does not exist in Hadoop 3.4.1: `ClassNotFoundException`.
+- **`endpoint.region: "garage"`.** Without it S3A signs for `us-east-2` and gets
+  `Status Code: 400 … null: null`.
+
+If the job writes event logs to S3, the `spark.eventLog.dir` prefix must already exist or
+SparkContext will not start — [[spark-on-k8s-onprem]] §6.
 
 `path.style.access` stays `true` for the same reason it did against MinIO — Garage's S3 API is
 path-style too. Dropping `connection.ssl.enabled` to `false` removes the one step
@@ -150,11 +182,9 @@ longer needed for this endpoint; it is **not removed from the custom-image follo
 because `hadoop-aws` and the AWS SDK bundle still have to be baked in for S3A to load at all (see
 [[spark-on-k8s-onprem]] §4.1 and its own follow-up, unrelated to TLS).
 
-[[garage-object-storage-onprem]]'s own checklist has an item **confirmed on 2026-08-17** that this
-substitution depends on: a 32 MiB multipart upload round-tripped through `create-multipart-upload` /
-`upload-part` / `complete-multipart-upload`. The `directory` committer Spark uses for S3A writes
-depends on exactly that path, and unlike MinIO it has been watched work against this endpoint —
-on kind's local-path provisioner, not yet Longhorn.
+This step used to argue that the `directory` committer was safe because a 32 MiB multipart upload had
+round-tripped through Garage on 2026-08-17. That proved the endpoint, not the committer — the
+committer's failure is on the Spark side, before anything reaches S3.
 
 ```bash
 kubectl -n spark-jobs create secret generic garage-credentials \
@@ -187,7 +217,24 @@ spec:
   configuration:
     destinationPath: s3://<BUCKET>/
     endpointURL: http://<GARAGE_SERVICE>.<GARAGE_NS>.svc.cluster.local:3900
+    s3Credentials:
+      accessKeyId:
+        name: pg-backup-s3-garage
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: pg-backup-s3-garage
+        key: ACCESS_SECRET_KEY
+      region:
+        name: pg-backup-s3-garage
+        key: REGION
 ```
+
+Two additions to what this step first showed. **`region`** — barman-cloud signs for `us-east-1`;
+on 2026-11-28 Garage rejected every WAL push (`failed_count` reached 18) while the plugin logged only
+`An error occurred (400) when calling the HeadBucket operation: Bad Request`, and `kubectl get
+cluster` said healthy throughout. It is a Secret reference, so the Secret carries a `REGION` key.
+**The Secret name** — this step creates `pg-backup-s3-garage`, and the `ObjectStore` has to name it;
+the same "Secret exists and nothing points at it" trap Step 2 warns about.
 
 [[postgresql-cnpg-onprem]] §3 never named the actual field for the CA trust setting it said the
 MinIO endpoint would need — it was left as "the operator needs the internal CA in
@@ -197,10 +244,20 @@ to plain HTTP removes the need to ever find that field. That is a simplification
 ```bash
 kubectl -n database create secret generic pg-backup-s3-garage \
   --from-literal=ACCESS_KEY_ID='<REDACTED>' \
-  --from-literal=ACCESS_SECRET_KEY='<REDACTED>'
+  --from-literal=ACCESS_SECRET_KEY='<REDACTED>' \
+  --from-literal=REGION=garage
 kubectl apply -f pg-objectstore.yaml
 kubectl -n database get objectstore pg-meta-store
 ```
+
+Then watch archiving recover — not the `Backup` object, which can complete while WAL fails:
+
+```bash
+kubectl cnpg psql pg-meta -n database -- -tAc \
+  "SELECT archived_count, failed_count, last_archived_time > coalesce(last_failed_time, to_timestamp(0)) FROM pg_stat_archiver;"
+```
+
+On 2026-11-28 WAL began landing about a minute after the region was set, with no pod restart.
 
 **Do this only outside an active backup or WAL-archiving window.** An `ObjectStore` mid-edit is a
 database whose WAL archiving target just changed; confirm the previous target's last successful
@@ -223,8 +280,10 @@ Replace with:
 
 ```bash
 kubectl -n airflow create secret generic airflow-connections \
-  --from-literal=AIRFLOW_CONN_GARAGE_DEFAULT='aws://<ACCESS_KEY>:<REDACTED>@?endpoint_url=http%3A%2F%2F<GARAGE_SVC>.<GARAGE_NS>.svc.cluster.local%3A3900&region_name=us-east-1'
+  --from-literal=AIRFLOW_CONN_GARAGE_DEFAULT='aws://<ACCESS_KEY>:<REDACTED>@?endpoint_url=http%3A%2F%2F<GARAGE_SVC>.<GARAGE_NS>.svc.cluster.local%3A3900&region_name=garage'
 ```
+
+`region_name=garage`, for the same reason as Step 1 — and like Step 1, **not run**.
 
 The connection ID changes too (`minio_default` → `garage_default`), which means every reference to
 it has to move with it, not just the endpoint: `remote_log_conn_id` in the values file
@@ -258,13 +317,18 @@ references. Logging already written under the old connection ID is unaffected ei
 - [ ] Trino: a query against the `lake` catalog succeeds, and `EXPLAIN` or the query log shows
       `s3.endpoint` pointing at the Garage host:port, not MinIO's. **False pass:** `SHOW CATALOGS`
       succeeds without ever touching S3 — run a query that reads or writes the warehouse path
-- [ ] Spark: `spark-pi` from [[spark-on-k8s-onprem]] §5 still succeeds (proves nothing about S3A),
-      then a job that writes to the warehouse bucket succeeds and the object is listable with
-      `garage bucket list` or `aws s3 ls --endpoint-url http://<GARAGE_SERVICE>:3900`
-- [ ] PostgreSQL: `kubectl -n database get objectstore pg-meta-store` is accepted, and a manual
+- [x] Spark: `spark-pi` from [[spark-on-k8s-onprem]] §5 still succeeds (proves nothing about S3A),
+      then a job that writes to the warehouse bucket succeeds and **its parquet parts** are listable
+      with `aws s3 ls --endpoint-url http://<GARAGE_SERVICE>:3900`. **False pass, watched 2026-11-28:**
+      with the `directory` committer the job succeeded and `_SUCCESS` was listable with no data
+      beside it — read `_SUCCESS`'s `filenames` list, or count rows back from a separate job.
+      With Step 2's corrected config: two parts, `READBACK_COUNT=100000`
+- [x] PostgreSQL: `kubectl -n database get objectstore pg-meta-store` is accepted, and a manual
       `barman-cloud-backup` (or the next scheduled one) lists under `backup-list` against the new
       target — **not** merely that the `ObjectStore` object was created, which the API accepts
-      whether or not the endpoint is reachable
+      whether or not the endpoint is reachable. 2026-11-28: an on-demand plugin `Backup` reached
+      `completed` against Garage and a restore into a separate cluster returned the sentinel rows;
+      before the region was set, the `ObjectStore` was accepted and every WAL push failed
 - [ ] Airflow: `airflow dags trigger minio_roundtrip` (renamed per Step 4) reaches `success`, and a
       task log written after the cutover is readable from the Airflow UI, which proves the API
       server's read-back path, not only the worker's write path
@@ -276,17 +340,40 @@ references. Logging already written under the old connection ID is unaffected ei
       stalled for 64 days — grep rather than trust memory:
       `grep -rni 'minio\|:9000' <path-to-each-consumer's-manifests>`
 
+## Where this bit us
+
+On 2026-11-28, running Steps 2 and 3's substitutions against Garage on Longhorn, while verifying
+[[spark-on-k8s-onprem]] and [[postgresql-cnpg-onprem]]. Not run in this runbook's order, and Steps 1
+and 4 not at all.
+
+**Step 2 produced a successful job with no output.** The `directory` committer this step specified:
+`COMPLETED`, `_SUCCESS` with `"filenames":[]`, no parquet. The checklist's Spark item as first written
+— "the object is listable" — passed on it, because `_SUCCESS` is an object. The failure showed up only
+when the next job read the prefix and got `UNABLE_TO_INFER_SCHEMA`.
+
+**Step 2's credentials provider class does not exist** in Hadoop 3.4.1 — `ClassNotFoundException` on
+the first `s3a://` path, before any request left the pod.
+
+**Neither step set a region, and Garage requires one.** S3A signed for `us-east-2`, barman-cloud for
+`us-east-1`; both got a `400` with no reason, and CNPG kept reporting the cluster healthy while WAL
+piled up. The reason was one line in Garage's log. This is also why Steps 1 and 4's `us-east-1`
+filler was replaced, without a run.
+
+**Step 2's safety argument was about the wrong layer.** It cited a multipart upload that worked as
+evidence the committer would. The committer failed before S3 was involved.
+
+What went right: the scheme, host:port and CA-trust rows of the substitution table held exactly —
+plain `http://` to `garage.garage.svc.cluster.local:3900`, path-style, no truststore, for both
+consumers.
+
 ## Follow-ups
 
-- [ ] Confirm whether `s3.region` / the AWS SDK region filler is actually required against Garage,
-      or whether it is cargo-culted from the MinIO-era config in all four consumers — no source
-      states Garage's behavior either way
-- [ ] Run Step 3 for real and record which barman-cloud operations were exercised against Garage
-      through plain HTTP — [[garage-object-storage-onprem]] proved multipart and barman-cloud
-      end to end on kind, but not through the operator's `ObjectStore` CRD specifically
-- [ ] Re-run this whole runbook once [[garage-object-storage-onprem]]'s own open follow-up closes —
-      Garage re-verified on Longhorn rather than kind's local-path provisioner — since this runbook's
-      `verified` cannot be trusted ahead of that one
+- [x] Confirm whether the region is required against Garage — yes, and it must be `garage`: observed
+      2026-11-28 with barman-cloud, S3A and Longhorn, each rejected until set
+- [x] Run Step 3 for real — done 2026-11-28 through the plugin's `ObjectStore`: WAL archive, an
+      on-demand backup, and a restore into a separate cluster, over plain HTTP
+- [ ] Run Steps 1 (Trino) and 4 (Airflow) against Garage. Garage is now verified on Longhorn, so
+      nothing upstream blocks it; their `region` lines are reasoned, not observed
 - [ ] Decide and record a retention rule for the warehouse/log buckets now that Garage's lifecycle
       support is `Expiration`-only ([[garage-object-storage-onprem]] Follow-ups) — unrelated to the
       endpoint cutover itself, but the four consumers are exactly the four things about to start
