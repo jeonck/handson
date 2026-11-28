@@ -6,19 +6,22 @@ tags: [on-prem, batch, data-processing]
 stack: [kubernetes, spark, spark-operator, helm, kubectl, minio, s3a]
 summary: The Spark Operator turns a batch job into an object you can kubectl get, and that is the whole appeal — but on two 4 GB workers the driver plus executors is the entire memory budget, overhead makes every request larger than the number you typed, and a request nothing can satisfy produces a Pending pod that reads as a hung job rather than a failed one.
 source: handson
-env: Kubernetes 1.31.14 (kubeadm, 1 control plane + 2 workers, ≈2 vCPU / 4 GB each) · containerd 2.2.1 · Calico 3.28.2 · Longhorn 1.7.2 · Kubeflow Spark Operator chart 2.5.2 · Apache Spark 4.0.4 · Helm 3.x
-verified:
+env: Kubernetes 1.31.14 (kubeadm, 1 control plane + 2 workers, ≈2 vCPU / 4 GB each) · containerd 2.2.1 · Calico 3.28.2 · Longhorn 1.7.2 · Kubeflow Spark Operator chart 2.5.2 · Apache Spark 4.0.4 · Helm 3.x — run 2026-11-28 on 3× AWS EC2 t3.medium (Helm 3.22), with Garage 2.3.0 as the S3 endpoint instead of MinIO and S3A from `spark-hadoop-cloud_2.13:4.0.4` via `deps.packages`
+verified: 2026-11-28
+verifiability: partial
+verifiability-note: Ran on EC2 against Garage over plain HTTP, not MinIO over TLS, so the private-CA truststore step is untested. Section 7's spark-submit and section 8's History Server were not run.
 duration: 60–90 min
 risk: medium
 ---
 
-> **Not executed. Assembled from upstream documentation and source on 2026-08-16.** Every version,
-> field name and default below was read out of an upstream artifact on that date — Kubeflow Spark
-> Operator chart **2.5.2** (`appVersion` 2.5.2, published 2026-07-31), Apache **Spark 4.0.4**, the
-> operator's own `examples/spark-pi.yaml` at tag `v2.5.2`, and the Spark 4.0.4 documentation set.
-> Nothing here has been run against the cluster. `verified` stays empty until it has been. Where a
-> claim is upstream's rather than ours, the source is linked at the point it is made; where a number
-> is arithmetic rather than measurement, it says so.
+> **Run 2026-11-28 on three EC2 instances shaped like the target** — kubeadm 1.31.14, two 2-vCPU /
+> 4 GB workers — against Garage rather than MinIO. Sections 1–6 and most of the checklist ran. The
+> memory arithmetic was right to the MiB. Four S3A settings in section 4.3 were not, and **one of
+> them made a job report success and write nothing** — see [Where this bit us](#where-this-bit-us).
+> Section 7 (plain `spark-submit`) and section 8's History Server were not run.
+>
+> Written on 2026-08-16 from Kubeflow Spark Operator chart **2.5.2**, Apache **Spark 4.0.4**, and the
+> operator's `examples/` at `v2.5.2`; the run used exactly those.
 
 Batch Spark on Kubernetes means one thing at runtime: a **driver pod** that asks the API server to
 create **executor pods**, runs the job across them, and exits. Everything else — the operator, the
@@ -141,6 +144,13 @@ kube-proxy.
 
 ### When it does not fit, the job looks hung, not failed
 
+**Or it does not look like anything.** That holds for the *driver*. When the driver fits and only
+some executors do, Spark starts with the ones it gets: on 2026-11-28, with a PostgreSQL instance
+already holding 1.5 GiB on each worker, `spark-pi` asked for two executors, got one — the other sat
+`Pending` with `2 Insufficient cpu, 2 Insufficient memory` — and finished `COMPLETED` with `Pi is
+roughly 3.1414`. A job that ran at half its parallelism and reported success. Count running executors
+against `executor.instances`.
+
 This is the failure mode to internalise, because nothing about it says "too big":
 
 - `kubectl get sparkapplication` shows the app in a live-looking state.
@@ -262,7 +272,8 @@ that is `0/1` with a `Fail` failure policy means the next driver pod cannot be c
 kubectl get crd | grep sparkoperator
 ```
 
-`sparkapplications.sparkoperator.k8s.io` and `scheduledsparkapplications.sparkoperator.k8s.io`.
+`sparkapplications.sparkoperator.k8s.io` and `scheduledsparkapplications.sparkoperator.k8s.io` —
+and on 2026-11-28 chart 2.5.2 also installed a third, `sparkconnects.sparkoperator.k8s.io`.
 
 ---
 
@@ -460,8 +471,21 @@ kubectl -n minio get svc -o wide
     spark.hadoop.fs.s3a.endpoint: "https://minio.minio.svc.cluster.local:9000"
     spark.hadoop.fs.s3a.path.style.access: "true"
     spark.hadoop.fs.s3a.connection.ssl.enabled: "true"
-    spark.hadoop.fs.s3a.aws.credentials.provider: "org.apache.hadoop.fs.s3a.auth.EnvironmentVariableCredentialsProvider"
+    spark.hadoop.fs.s3a.aws.credentials.provider: "software.amazon.awssdk.auth.credentials.EnvironmentVariableCredentialsProvider"
+    spark.hadoop.fs.s3a.endpoint.region: "<REGION>"   # whatever the server expects; Garage: "garage"
 ```
+
+**The provider class this section first named does not exist.** With
+`org.apache.hadoop.fs.s3a.auth.EnvironmentVariableCredentialsProvider`, the first `s3a://` path
+failed on 2026-11-28 with `ClassNotFoundException:
+org.apache.hadoop.fs.s3a.auth.EnvironmentVariableCredentialsProvider`. Hadoop 3.4 uses the AWS SDK
+v2, and the SDK's own `software.amazon.awssdk.auth.credentials.EnvironmentVariableCredentialsProvider`
+is what worked.
+
+**Set the region, even against a non-AWS store.** S3A signs for `us-east-2` when an endpoint is set
+and no region is. Garage rejected it, and S3A reported only `AWSBadRequestException: getFileStatus on
+s3a://<BUCKET>/input: … Status Code: 400 … null: null` — the reason was in Garage's log
+([[garage-object-storage-onprem]] section 6).
 
 `path.style.access` is the one that is not optional: without it S3A builds virtual-host URLs like
 `http://<BUCKET>.minio.minio.svc.cluster.local:9000`, which does not resolve in cluster DNS, and the
@@ -479,9 +503,21 @@ For writes, upstream recommends the S3A committers over the default rename-based
 > — [Spark 4.0.4, Integration with Cloud Infrastructures](https://spark.apache.org/docs/4.0.4/cloud-integration.html)
 
 ```yaml
-    spark.hadoop.fs.s3a.committer.name: "directory"
+    spark.hadoop.fs.s3a.committer.name: "magic"
     spark.sql.sources.commitProtocolClass: "org.apache.spark.internal.io.cloud.PathOutputCommitProtocol"
     spark.sql.parquet.output.committer.class: "org.apache.spark.internal.io.cloud.BindingParquetOutputCommitter"
+```
+
+**`magic`, not `directory`. The `directory` committer lost every row without an error.** On
+2026-11-28 a job writing 100,000 rows with `committer.name: "directory"` reached `COMPLETED`, and
+the output prefix held a `_SUCCESS` file reading `"success":true` and `"filenames":[]` — and no
+parquet at all. The staging committers pass each task's pending uploads to the job committer through
+the cluster's default filesystem; with no HDFS that is each pod's own local disk, so the driver never
+saw what the executors staged. The same job with `"magic"` wrote two parts, both listed in
+`_SUCCESS`. Read the `filenames` list, not the file's existence:
+
+```bash
+aws --endpoint-url <S3_ENDPOINT> s3 cp s3://<BUCKET>/output/run-<RUN_ID>/_SUCCESS - | grep -o '"filenames":\[[^]]*\]'
 ```
 
 And the caveat that applies to any object store, MinIO included:
@@ -620,8 +656,9 @@ spec:
     spark.hadoop.fs.s3a.endpoint: "https://minio.minio.svc.cluster.local:9000"
     spark.hadoop.fs.s3a.path.style.access: "true"
     spark.hadoop.fs.s3a.connection.ssl.enabled: "true"
-    spark.hadoop.fs.s3a.aws.credentials.provider: "org.apache.hadoop.fs.s3a.auth.EnvironmentVariableCredentialsProvider"
-    spark.hadoop.fs.s3a.committer.name: "directory"
+    spark.hadoop.fs.s3a.aws.credentials.provider: "software.amazon.awssdk.auth.credentials.EnvironmentVariableCredentialsProvider"
+    spark.hadoop.fs.s3a.endpoint.region: "<REGION>"
+    spark.hadoop.fs.s3a.committer.name: "magic"
     spark.sql.sources.commitProtocolClass: "org.apache.spark.internal.io.cloud.PathOutputCommitProtocol"
     spark.sql.parquet.output.committer.class: "org.apache.spark.internal.io.cloud.BindingParquetOutputCommitter"
     spark.eventLog.enabled: "true"
@@ -657,6 +694,23 @@ spec:
       - name: spark-local-dir-1
         mountPath: /data/spark-scratch
 ```
+
+**The event-log prefix has to exist before the job starts.** With `spark.eventLog.dir` pointing at an
+empty prefix, SparkContext refused to start: `java.io.FileNotFoundException: No such file or
+directory: s3a://<BUCKET>/spark-events`. An S3 "directory" exists only once something is under it;
+a zero-byte marker is enough:
+
+```bash
+aws --endpoint-url <S3_ENDPOINT> s3api put-object --bucket <BUCKET> --key spark-events/
+```
+
+**What ran on 2026-11-28, against Garage:** this manifest with `image: docker.io/apache/spark:4.0.4`
+plus `deps.packages: [org.apache.spark:spark-hadoop-cloud_2.13:4.0.4]`, the endpoint
+`http://garage.garage.svc.cluster.local:3900`, `connection.ssl.enabled: "false"`, region `garage`,
+and `spark.jars.ivy: "/tmp/.ivy2"` (set from the start; not tried without). Option (a) costs real
+time on every run: executors appeared about two minutes after the driver, and the driver served the
+**570 MB** AWS SDK bundle (`software.amazon.awssdk_bundle-2.25.53.jar`, 569,969,729 bytes) to each
+executor.
 
 Two sizing notes specific to this being **PySpark**: the memory overhead factor defaults to **0.40**
 rather than 0.10 for non-JVM jobs, so a `1g` executor asks the scheduler for roughly 1434 MiB, not
@@ -799,7 +853,7 @@ spec:
                 -Dspark.hadoop.fs.s3a.endpoint=https://minio.minio.svc.cluster.local:9000
                 -Dspark.hadoop.fs.s3a.path.style.access=true
                 -Dspark.hadoop.fs.s3a.connection.ssl.enabled=true
-                -Dspark.hadoop.fs.s3a.aws.credentials.provider=org.apache.hadoop.fs.s3a.auth.EnvironmentVariableCredentialsProvider
+                -Dspark.hadoop.fs.s3a.aws.credentials.provider=software.amazon.awssdk.auth.credentials.EnvironmentVariableCredentialsProvider
           resources:
             requests: { cpu: 100m, memory: 512Mi }
             limits: { memory: 1Gi }
@@ -832,37 +886,75 @@ named underneath.
 
 **The operator itself**
 
-- [ ] `kubectl -n spark-operator get deploy` — controller and webhook both `1/1`, not `0/1`
-- [ ] `kubectl auth can-i create pods --as=system:serviceaccount:spark-jobs:spark-operator-spark -n spark-jobs` returns `yes`, **and** the same command with `:default` returns `no` — the second half is what catches an omitted `serviceAccount` field
-- [ ] A `SparkApplication` created in a namespace *not* in `spark.jobNamespaces` produces no driver pod and no events within 60s — do this once on purpose, so the silence is recognisable later
+- [x] `kubectl -n spark-operator get deploy` — controller and webhook both `1/1`, not `0/1`
+- [x] `kubectl auth can-i create pods --as=system:serviceaccount:spark-jobs:spark-operator-spark -n spark-jobs` returns `yes`, **and** the same command with `:default` returns `no` — the second half is what catches an omitted `serviceAccount` field
+- [x] A `SparkApplication` created in a namespace *not* in `spark.jobNamespaces` produces no driver pod and no events within 60s — do this once on purpose, so the silence is recognisable later
 
 **The run actually ran**
 
-- [ ] `kubectl -n spark-jobs get pod <APP>-driver -o jsonpath='{.status.phase}'` is `Running` within ~30s of apply — **`kubectl get sparkapplication` showing a live state is the classic false pass here**: the controller accepted the CR and ran `spark-submit`, while the driver pod sits `Pending` forever
-- [ ] `kubectl -n spark-jobs get pods -l spark-role=executor` shows the requested number of executors `Running` **during** the run, on two distinct nodes (`-o wide`) — executors that never appear mean the driver's RBAC or the node budget, not a slow job
-- [ ] `kubectl -n spark-jobs describe pod <APP>-driver` contains no `FailedScheduling` event
-- [ ] `kubectl -n spark-jobs get pod <APP>-driver -o jsonpath='{.spec.containers[0].resources.requests.memory}'` equals the memory you set **plus** the overhead from the budget table — if it equals what you typed, your mental model of the budget is wrong by 384 MiB per pod
+- [x] `kubectl -n spark-jobs get pod <APP>-driver -o jsonpath='{.status.phase}'` is `Running` within ~30s of apply — **`kubectl get sparkapplication` showing a live state is the classic false pass here**: the controller accepted the CR and ran `spark-submit`, while the driver pod sits `Pending` forever
+- [x] `kubectl -n spark-jobs get pods -l spark-role=executor` shows the requested number of executors `Running` **during** the run, on two distinct nodes (`-o wide`). Watched fail 2026-11-28 with another workload resident — one of two, and the job still `COMPLETED` — executors that never appear mean the driver's RBAC or the node budget, not a slow job
+- [x] `kubectl -n spark-jobs describe pod <APP>-driver` contains no `FailedScheduling` event
+- [x] `kubectl -n spark-jobs get pod <APP>-driver -o jsonpath='{.spec.containers[0].resources.requests.memory}'` equals the memory you set **plus** the overhead from the budget table — if it equals what you typed, your mental model of the budget is wrong by 384 MiB per pod
 
 **The job did the work**
 
-- [ ] The output object exists in the bucket at the exact target prefix — `mc ls <ALIAS>/<BUCKET>/output/run-<RUN_ID>/` lists parquet parts **and** a `_SUCCESS` marker. A driver pod reaching a completed state is not this check; a job can succeed having written nothing
-- [ ] The row count read back from the output equals the input count — the `ROWCOUNT_IN` / `ROWCOUNT_OUT` line in the driver log, with the two numbers equal and non-zero. A zero-row output is a *successful* job
-- [ ] Read the output from a separate process (`mc cat`, or a second short job) rather than from the writing session, so the count is not being served by the plan that produced it
-- [ ] Break it on purpose once: submit with a deliberately wrong `AWS_SECRET_ACCESS_KEY` and confirm the driver fails with a 403 from S3A rather than succeeding. A check that has only ever passed has not been tested
+- [x] The output object exists in the bucket at the exact target prefix — `mc ls <ALIAS>/<BUCKET>/output/run-<RUN_ID>/` lists parquet parts **and** a `_SUCCESS` marker. A driver pod reaching a completed state is not this check; a job can succeed having written nothing
+- [x] The row count read back from the output equals the input count — the `ROWCOUNT_IN` / `ROWCOUNT_OUT` line in the driver log, with the two numbers equal and non-zero. A zero-row output is a *successful* job
+- [x] Read the output from a separate process (`mc cat`, or a second short job) rather than from the writing session, so the count is not being served by the plan that produced it
+- [x] Break it on purpose once: submit with a deliberately wrong `AWS_SECRET_ACCESS_KEY` and confirm the driver fails with a 403 from S3A rather than succeeding. A check that has only ever passed has not been tested
 
 **The budget behaves as documented**
 
-- [ ] Submit one job with `executor.memory: 3g` and confirm the pod stays `Pending` with `Insufficient memory` — this is the "looks hung, is unschedulable" case, and it is worth having seen once, deliberately, at a moment of your choosing
-- [ ] During a real run, `kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="DiskPressure")].status}{"\n"}{end}'` stays `False` on both workers — shuffle filling the root disk shows up here first
-- [ ] `kubectl -n spark-jobs get pod <EXECUTOR> -o jsonpath='{.spec.volumes[*].name}'` shows `spark-local-dir-1` as an `emptyDir` and **no** `persistentVolumeClaim` — confirms shuffle is not on Longhorn
+- [ ] Submit one job with an executor larger than the worker's `allocatable` — ≈ 3.64 GiB here, so
+      `executor.memory: 4g` — and confirm the pod stays `Pending` with `Insufficient memory` — this is
+      the "looks hung, is unschedulable" case, and it is worth having seen once, deliberately, at a
+      moment of your choosing. **Corrected 2026-11-28:** this said `3g`, and a 3g executor (3456 MiB
+      with overhead) fit a quiet worker, registered, and the job completed. Not re-run at `4g`
+- [x] During a real run, `kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="DiskPressure")].status}{"\n"}{end}'` stays `False` on both workers — shuffle filling the root disk shows up here first
+- [x] `kubectl -n spark-jobs get pod <EXECUTOR> -o jsonpath='{.spec.volumes[*].name}'` shows `spark-local-dir-1` as an `emptyDir` and **no** `persistentVolumeClaim` — confirms shuffle is not on Longhorn
 
 **History outlives the pods**
 
-- [ ] After the run, `mc ls <ALIAS>/<BUCKET>/spark-events/` contains an entry for the application ID
+- [x] After the run, `mc ls <ALIAS>/<BUCKET>/spark-events/` contains an entry for the application ID
 - [ ] Delete the `SparkApplication`, then load the History Server on 18080 and find the completed run — deleting first is the point of the check: it proves the record survived the pod rather than being read out of it
-- [ ] Port-forward `<APP>-ui-svc` *after* the driver has exited and confirm it refuses the connection — so that a refused Spark UI is recognised as "the job finished" and not as an outage
+- [x] Port-forward `<APP>-ui-svc` *after* the driver has exited and confirm it refuses the connection — so that a refused Spark UI is recognised as "the job finished" and not as an outage
 
 ---
+
+2026-11-28 results for the ticked items: driver `Running` 10 s after apply; driver request `896Mi`
+and PySpark executor request `1433Mi`, as the budget table says; `ROWCOUNT_IN=100000
+ROWCOUNT_OUT=100000`, and `READBACK_COUNT=100000` from a separate job; the wrong secret failed
+`AccessDeniedException … Status Code: 403`; `DiskPressure=False` on all three nodes; the executor's
+volumes `spark-conf-volume-exec`, `spark-local-dir-1` (`emptyDir`, 4Gi) and no PVC; an
+`eventlog_v2_<APP_ID>/` prefix under `spark-events/`; the port-forward refused with `unable to
+forward port because pod is not running. Current status=Succeeded`. The output check is the one that
+caught the `directory` committer: `_SUCCESS` present, parquet absent.
+
+## Where this bit us
+
+From the 2026-11-28 run on EC2, against Garage.
+
+**A completed job that wrote nothing.** The `directory` committer, which this document recommended,
+produced `COMPLETED`, a `_SUCCESS` with `"success":true`, `"filenames":[]`, and no data. The next
+job to read that prefix failed `UNABLE_TO_INFER_SCHEMA`, which is how it surfaced — a job that never
+read its own output would not have noticed. Section 4.3 now uses `magic`.
+
+**The credentials provider class did not exist** in Hadoop 3.4.1: `ClassNotFoundException`. Fixed in
+section 4.3 and in the History Server config.
+
+**S3A signed for `us-east-2` and got a bare 400.** Section 4.3 now sets the region.
+
+**SparkContext would not start until the event-log prefix existed.** Section 6.
+
+**Half the executors, and success anyway**, when another workload held memory on the workers — the
+"looks hung" rule covers only the driver. Section "When it does not fit".
+
+**The deliberately-too-big executor fit.** 3g plus 384 MiB is under a quiet worker's allocatable.
+
+What went right: the Helm repository move in section 1.1 was exactly as described (the old index
+still returns `404`); the RBAC pair returned `yes` and `no`; the unwatched namespace stayed silent;
+every number in the memory budget matched the pods the operator created.
 
 ## Rollback
 
@@ -983,7 +1075,7 @@ to `true`, so executor logs are unavailable by the time you go looking. Section 
 - [ ] Build and push an internal Spark image with `hadoop-aws` 3.4.1 and AWS SDK bundle 2.25.53 baked in, so jobs stop resolving from Maven Central at pod start 📅 2026-08-30
 - [ ] Measure real free memory on both workers with Longhorn, ingress-nginx and Argo CD resident, and record the number in [[schedulable-node-budget]] — the executor sizing above is arithmetic against `allocatable`, not a measurement against this cluster 📅 2026-08-23
 - [ ] Decide a retention rule for `s3a://<BUCKET>/spark-events/` before the History Server has a year of runs in it — nothing prunes event logs, and the server reads the whole prefix 📅 2026-09-13
-- [ ] Run [[s3-consumer-wiring]] Step 2 against this SparkApplication and confirm a real job's write survives the `directory` committer path against Garage — only a 32 MiB `aws s3 cp` has been watched work against this endpoint, not Spark's own commit protocol 📅 2026-09-15
+- [x] Run a real job's write against Garage through Spark's commit protocol — done 2026-11-28. The `directory` committer path did **not** survive: `COMPLETED` with no data. `magic` wrote and read back 100,000 rows. [[s3-consumer-wiring]] Step 2 still names `directory` and needs the same change
 
 ## Related
 

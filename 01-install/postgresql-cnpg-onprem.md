@@ -6,18 +6,22 @@ tags: [on-prem, database, data-platform, backup]
 stack: [kubernetes, postgresql, cloudnative-pg, barman-cloud, longhorn, minio, cert-manager, helm, kubectl]
 summary: Two schedulable nodes cap this at one primary and one replica — enough to survive losing a worker, and nothing left over during a drain. The sharper trade is underneath it: Longhorn already replicates every block, so running its default two replicas under PostgreSQL's own replication buys a fourth copy of the data and a second network round trip in every commit.
 source: handson
-env: Kubernetes 1.31.14 (kubeadm, 1 control plane + 2 workers) · CloudNativePG 1.30.0 (chart 0.29.0) · Barman Cloud Plugin 0.14.0 · PostgreSQL 17 · Longhorn 1.7.2 · cert-manager 1.16.2 · Calico 3.28.2 · Ubuntu 24.04 — target environment, not a run environment
-verified:
+env: Kubernetes 1.31.14 (kubeadm, 1 control plane + 2 workers) · CloudNativePG 1.30.0 (chart 0.29.0) · Barman Cloud Plugin 0.14.0 · PostgreSQL 17 · Longhorn 1.7.2 · cert-manager 1.16.2 · Calico 3.28.2 · Ubuntu 24.04 — run 2026-11-28 on 3× AWS EC2 t3.medium, with Garage 2.3.0 in-cluster as the S3 endpoint instead of MinIO
+verified: 2026-11-28
+verifiability: partial
+verifiability-note: Ran on EC2 against an in-cluster Garage, not an off-cluster S3 endpoint. Section 4's sizes did not fit the target nodes and were cut down to run.
 duration: 60–90 min
 risk: medium
 ---
 
-> **Not executed. Assembled from official documentation on 2026-08-16.** Every version, field name and
-> command below was read off a documentation page or a release listing on that date — CloudNativePG
-> **1.30.0** (released 2026-06-29), operator chart **0.29.0**, Barman Cloud Plugin **0.14.0**. Sources
-> are cited inline. Nothing here has been run against the cluster in the `env` line, or against any
-> cluster. Treat the YAML as a starting point that has not been through an `apply`, and treat the
-> failover and restore sections as designs for tests rather than as tests that passed.
+> **Run 2026-11-28 on three EC2 instances shaped like the target** — kubeadm 1.31.14, two 4 GB
+> workers, Longhorn 1.7.2 — with Garage as the S3 endpoint. Every section was executed, including a
+> powered-off worker. Seven things did not work as written and are corrected below; two of them are
+> design problems rather than typos, and **one of those means a single node loss took out both
+> instances.** Read [Where this bit us](#where-this-bit-us) before section 0.3's recommendation.
+>
+> Written on 2026-08-16 from the documentation for CloudNativePG **1.30.0**, operator chart
+> **0.29.0** and Barman Cloud Plugin **0.14.0**; the run used exactly those.
 >
 > One finding is worth reading before anything else: **CloudNativePG 1.30 does not list Kubernetes
 > 1.31 as a supported version.** See [section 0.1](#01-the-kubernetes-version-problem-read-this-first).
@@ -160,6 +164,13 @@ amplification*", and the storage page favours PostgreSQL's own replication.
 | **Longhorn 1 + `instances: 2`** (recommended) | 2, one per node | Node loss once, with a running server ready to take over | A lost disk means the instance is re-cloned from the primary by `pg_basebackup`, not rebuilt block by block. On a metadata store that is minutes, not hours |
 | Longhorn 2 + `instances: 1` | 2 | Node loss, but only by restarting the pod elsewhere | No server to promote — you pay PostgreSQL crash recovery on every failover, and there is no protection against a corrupt page, because Longhorn replicates corruption faithfully |
 
+> **Observed 2026-11-28: this recommendation, as written, lost both instances to one node.** With one
+> Longhorn replica and no data locality, the replica lands on whichever node Longhorn picks — not the
+> node the instance runs on. In the run, each instance's only replica sat on the *other* worker.
+> Powering one worker off took the primary's pod and the standby's disk together, and the standby
+> crash-looped on `input/output error`. One replica is only safe if it is pinned to the instance's own
+> node. See [Where this bit us](#where-this-bit-us).
+
 **Recommendation: a dedicated single-replica StorageClass for the database, and let PostgreSQL do the
 replication.** The reasoning is not only write amplification. Longhorn protects against a disk or a
 node disappearing. It does not protect against a page that is wrong, because it copies the wrong page
@@ -248,10 +259,20 @@ helm upgrade --install cnpg cnpg/cloudnative-pg \
   --wait --timeout 5m
 ```
 
+The deployment is named after the install path. `cnpg-controller-manager` is the manifest's name; a
+Helm release called `cnpg` creates **`cnpg-cloudnative-pg`**, and on 2026-11-28 the manifest name
+returned `deployments.apps "cnpg-controller-manager" not found`:
+
 ```bash
-kubectl rollout status deployment -n cnpg-system cnpg-controller-manager
-kubectl get deployment -n cnpg-system cnpg-controller-manager \
+# Helm path
+kubectl rollout status deployment -n cnpg-system cnpg-cloudnative-pg
+kubectl get deployment -n cnpg-system cnpg-cloudnative-pg \
   -o jsonpath="{.spec.template.spec.containers[*].image}"
+```
+
+```bash
+# manifest path
+kubectl rollout status deployment -n cnpg-system cnpg-controller-manager
 ```
 
 Pin the version rather than tracking latest. The operator watches CRs that outlive it, and a minor
@@ -273,6 +294,9 @@ curl -sSfL \
 ```bash
 kubectl cnpg version
 ```
+
+The script installs the latest plugin, not the operator's version: on 2026-11-28 it installed
+`1.30.2` beside a `1.30.0` operator. Every command used here worked across that gap.
 
 - Source: [CloudNativePG — kubectl plugin](https://cloudnative-pg.io/docs/1.30/kubectl-plugin/), read 2026-08-16
 
@@ -389,6 +413,19 @@ kubectl apply -f pg-objectstore.yaml
 kubectl -n database get objectstore pg-meta-store
 ```
 
+**Against anything that is not AWS, set the region the server expects.** barman-cloud signs for
+`us-east-1` by default. Garage expects `garage`, rejected every request, and the plugin logged only
+`An error occurred (400) when calling the HeadBucket operation: Bad Request` — the reason was in
+Garage's log ([[garage-object-storage-onprem]] section 6). The field is a Secret reference:
+
+```bash
+kubectl -n database patch secret pg-backup-s3 --type merge -p '{"stringData":{"REGION":"garage"}}'
+kubectl -n database patch objectstore pg-meta-store --type merge \
+  -p '{"spec":{"configuration":{"s3Credentials":{"region":{"name":"pg-backup-s3","key":"REGION"}}}}}'
+```
+
+WAL started landing about a minute after the patch, with no restart.
+
 The `ObjectStore` lives in the same namespace as the `Cluster` that references it. If MinIO is in this
 cluster, `<S3_ENDPOINT>` is `https://minio.<MINIO_NS>.svc.cluster.local:9000` — `https`, because [[minio-object-storage-onprem]] terminates TLS on that port and has no plaintext one, which also means the operator needs the internal CA in `.spec.backup.barmanObjectStore` trust settings — and
 [0.4](#04-backups-in-the-cluster-you-are-backing-up) applies.
@@ -417,24 +454,24 @@ spec:
 
   storage:
     storageClass: longhorn-db
-    size: 20Gi
+    size: 6Gi            # what fit on 2026-11-28 — see the sizing note below
   walStorage:
     storageClass: longhorn-db
-    size: 10Gi
+    size: 3Gi
 
   resources:
     requests:
       cpu: "1"
-      memory: 4Gi
+      memory: 1536Mi     # 4Gi can never schedule on a 4 GB worker — see below
     limits:
       cpu: "1"
-      memory: 4Gi
+      memory: 1536Mi
 
   postgresql:
     parameters:
       max_connections: "200"
-      shared_buffers: 1GB
-      effective_cache_size: 3GB
+      shared_buffers: 384MB         # ~25% of the limit
+      effective_cache_size: 1GB
       work_mem: 8MB
       maintenance_work_mem: 256MB
       wal_compression: "on"
@@ -471,6 +508,21 @@ kubectl -n database create secret generic pg-meta-app \
 kubectl apply -f pg-cluster.yaml
 kubectl -n database get cluster pg-meta -w
 kubectl cnpg status pg-meta -n database
+```
+
+**Size from the node, not from the document.** As first written this manifest asked for `4Gi`
+of memory and 20 + 10 Gi of disk per instance, on workers whose `allocatable` memory was
+`3821772Ki` (≈ 3.64 GiB). The initdb pod stayed `Pending` with `0/3 nodes are available: … 2
+Insufficient memory` while `kubectl get cluster` read `Setting up primary` — which looks like
+progress. Disk failed the same way one level down: on a 40 GB disk Longhorn reserves 30% by
+default (`storageReserved` 12,145,182,720), leaving ≈ 26.4 GiB schedulable per node, and Garage
+already held 15 Gi of it, so the 20 Gi data volume was `faulted`
+(`ReplicaSchedulingFailure: insufficient storage`). Read both numbers first:
+
+```bash
+kubectl get node <WORKER> -o jsonpath='{.status.allocatable.memory}{"\n"}'
+kubectl -n longhorn-system get nodes.longhorn.io <WORKER> \
+  -o jsonpath='max={.status.diskStatus.*.storageMaximum} reserved={.spec.disks.*.storageReserved} scheduled={.status.diskStatus.*.storageScheduled}{"\n"}'
 ```
 
 Why each of the non-obvious choices:
@@ -626,6 +678,51 @@ spec:
 kubectl apply -f netpol-allow-airflow-to-pg.yaml
 ```
 
+**That policy alone breaks the cluster under a default-deny.** It opens 5432 from `airflow` and
+nothing else. On 2026-11-28, with a default-deny in `database`, the client connected, and also:
+
+- the operator could not read instance status — `Instance Status Extraction Error: HTTP
+  communication issue … This may be due to network restrictions such as NetworkPolicy` — so it
+  would be deciding a failover blind;
+- replication **looked** fine because the existing streaming connection survived, while the
+  standby's new connections failed (`synchronizing replication slots … failed to connect`).
+
+The operator needs 8000 on every instance, and the instances need 5432 and 8000 to each other. Select
+on the label existing, not on one cluster's name, or a restore cluster in the same namespace is
+locked out the same way — that happened too:
+
+```yaml title="netpol-cnpg-internal.yaml"
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-cnpg-internal
+  namespace: database
+spec:
+  podSelector:
+    matchExpressions:
+      - key: cnpg.io/cluster
+        operator: Exists
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+      ports:
+        - {protocol: TCP, port: 8000}
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: cnpg.io/cluster
+                operator: Exists
+      ports:
+        - {protocol: TCP, port: 5432}
+        - {protocol: TCP, port: 8000}
+```
+
+With both policies the cluster returned to `Cluster in healthy state` within a minute and the
+standby's connection errors stopped.
+
 ### 6.3 Prove the path
 
 ```bash
@@ -693,7 +790,14 @@ kubectl cnpg psql pg-meta -n database -- -c \
 ```
 
 `failed_count` above zero with a recent `last_failed_time` means WAL is piling up on the primary's
-volume right now. That is the failure mode from
+volume right now. **Both counters are cumulative**, so after a failure is fixed they never return to
+zero: on 2026-11-28 `failed_count` stayed `18` with `last_failed_wal` set after archiving had
+recovered. The question is whether the last success is newer than the last failure:
+
+```bash
+kubectl cnpg psql pg-meta -n database -- -tAc \
+  "SELECT archived_count, failed_count, last_archived_time > coalesce(last_failed_time, to_timestamp(0)) AS archiving_now FROM pg_stat_archiver;"
+``` That is the failure mode from
 [0.4](#04-backups-in-the-cluster-you-are-backing-up), and it ends in a full disk.
 
 ### 7.3 Restore — the only test that means anything
@@ -707,11 +811,16 @@ produces the rows.
 Write a sentinel first, so there is something specific to look for:
 
 ```bash
-kubectl cnpg psql pg-meta -n database -- -c \
-  "CREATE TABLE IF NOT EXISTS restore_sentinel (id serial primary key, note text, at timestamptz default now());"
-kubectl cnpg psql pg-meta -n database -- -c \
+kubectl cnpg psql pg-meta -n database -- -d metastore -c \
+  "CREATE TABLE IF NOT EXISTS restore_sentinel (id serial primary key, note text, at timestamptz default now()); ALTER TABLE restore_sentinel OWNER TO metastore;"
+kubectl cnpg psql pg-meta -n database -- -d metastore -c \
   "INSERT INTO restore_sentinel (note) VALUES ('before backup');"
 ```
+
+`-d metastore` matters: `kubectl cnpg psql` connects to `postgres` by default — `SELECT
+current_database()` returned `postgres` on 2026-11-28 — so without it the sentinel lands in a
+different database from the one the restore check below reads. The `ALTER … OWNER` lets the
+application role read it in section 8; the version without it was not tried.
 
 Take a backup (7.2), then restore into a **separate** cluster — never over the live one:
 
@@ -724,9 +833,12 @@ metadata:
 spec:
   instances: 1
   imageName: ghcr.io/cloudnative-pg/postgresql:17-minimal-trixie
+  resources:
+    requests: {cpu: 500m, memory: 512Mi}
+    limits: {cpu: 500m, memory: 512Mi}
   storage:
     storageClass: longhorn-db
-    size: 20Gi
+    size: 2Gi            # the live cluster's 20Gi would not have fit beside it
   bootstrap:
     recovery:
       source: origin
@@ -749,7 +861,11 @@ kubectl cnpg psql pg-meta-restore -n database -- -d metastore -c \
   "SELECT count(*), max(at) FROM restore_sentinel;"
 ```
 
-The count must match what the source held when the backup was taken. `instances: 1` is deliberate —
+**The count will normally be higher than at backup time, and that is correct.** `recovery` with no
+target replays every archived WAL to the end, so the restore contains rows written after the backup
+too. On 2026-11-28 the source had one row at backup time and one after; the restore returned both —
+`1|before backup`, `2|after backup`. To get the state *at* the backup, set a `recoveryTarget`; that
+was not run here. What the check proves either way is that base backup and WAL both came back. `instances: 1` is deliberate —
 the restore test does not need HA, and on two schedulable nodes a second restore instance would
 compete with the live database for the one free slot.
 
@@ -767,9 +883,9 @@ Three tests, in ascending order of what they prove. Doing only the first is the 
 **Set up a sentinel that can distinguish "the database survived" from "the connection survived".**
 
 ```bash
-kubectl cnpg psql pg-meta -n database -- -c \
-  "CREATE TABLE IF NOT EXISTS failover_sentinel (id serial primary key, note text, at timestamptz default now());"
-kubectl cnpg psql pg-meta -n database -- -c \
+kubectl cnpg psql pg-meta -n database -- -d metastore -c \
+  "CREATE TABLE IF NOT EXISTS failover_sentinel (id serial primary key, note text, at timestamptz default now()); ALTER TABLE failover_sentinel OWNER TO metastore;"
+kubectl cnpg psql pg-meta -n database -- -d metastore -c \
   "INSERT INTO failover_sentinel (note) VALUES ('written before failover');"
 ```
 
@@ -801,11 +917,16 @@ fine.
 
 ### 8.3 Lose the node — the one that counts
 
-Power off, or stop kubelet on, the worker holding the primary:
+**Power the worker off. Stopping kubelet is a different test, and it fails differently.** On
+2026-11-28 kubelet was stopped first: Postgres and the instance manager kept running, kept reaching
+the API server, and kept renewing the promotion `Lease` — `holderIdentity: pg-meta-1`, renewed two
+seconds before it was read, six minutes into the outage. The standby could never acquire it. The
+`-rw` Service meanwhile dropped the primary because its node was `NotReady`. Every write failed,
+nothing was promoted, the operator logged `There is a switchover or a failover in progress,
+waiting for the operation to complete`, and `kubectl get cluster` said `Cluster in healthy state`.
 
 ```bash
-# on the worker holding the primary
-sudo systemctl stop kubelet
+# from outside the node: the hypervisor, the BMC, or the power
 ```
 
 This is the shape of the failure you actually installed a replica for. It is also the test that will
@@ -836,9 +957,12 @@ second row to confirm the new primary is genuinely read/write and not a standby 
 pointing at by mistake:
 
 ```bash
-kubectl cnpg psql pg-meta -n database -- -c \
+kubectl cnpg psql pg-meta -n database -- -d metastore -c \
   "INSERT INTO failover_sentinel (note) VALUES ('written after failover');"
 ```
+
+Sentinel ids can jump by 32 across a promotion (`34` then `67` on 2026-11-28). PostgreSQL pre-logs
+sequence values; a promoted standby starts after the logged block. No row is missing.
 
 > **Known false pass, and it is the one that catches people.** A client that already holds an open
 > connection can keep querying a demoted instance, or fail in ways that look like a network blip.
@@ -863,45 +987,59 @@ redundancy until it finishes.
 
 Storage and topology:
 
-- [ ] `kubectl -n database get pods -l cnpg.io/cluster=pg-meta -o wide` shows **two distinct node
+- [x] `kubectl -n database get pods -l cnpg.io/cluster=pg-meta -o wide` shows **two distinct node
       names**. *(False pass with the default `podAntiAffinityType: preferred`: both instances can
       share a node and every status view still reads healthy.)*
-- [ ] `kubectl -n longhorn-system get replicas.longhorn.io` shows **one** replica per database volume,
+- [x] `kubectl -n longhorn-system get replicas.longhorn.io` shows **one** replica per database volume,
       not two — otherwise the write amplification in [0.3](#03-two-replication-layers-over-the-same-two-disks) is still in the commit path
-- [ ] The pod has **two** distinct data volume mounts (PGDATA and WAL), read from
-      `.spec.containers[0].volumeMounts`
-- [ ] `kubectl get storageclass` still shows `longhorn` as the only default — adding `longhorn-db`
+- [ ] **That one replica is on the same node as the instance using it** — compare `.spec.nodeID` of
+      each volume's replica with the node of its pod. **This passed nothing on 2026-11-28**: both
+      instances had their replica on the other worker. The check above passes on that layout
+- [x] The pod has **two** distinct data volume mounts (PGDATA and WAL), read from
+      `.spec.containers[0].volumeMounts` — `pgdata /var/lib/postgresql/data`, `pg-wal /var/lib/postgresql/wal`
+- [x] `kubectl get storageclass` still shows `longhorn` as the only default — adding `longhorn-db`
       must not have created a second default
 
 Connectivity:
 
-- [ ] `psql -h pg-meta-rw.database.svc.cluster.local` from a pod in the `airflow` namespace returns
+- [x] `psql -h pg-meta-rw.database.svc.cluster.local` from a pod in the `airflow` namespace returns
       `\conninfo`. *(False pass: succeeds regardless of NetworkPolicy on a cluster that has none —
-      re-run it after a default-deny policy exists.)*
-- [ ] Deleting the copied secret in `airflow` makes a **new** connection fail to authenticate — proves
-      the application is using that secret and not a cached connection or a hard-coded password
+      re-run it after a default-deny policy exists.)* Watched both 2026-11-28: under default-deny
+      `psql` exited 2; with section 6.2's policies it connected over TLSv1.3
+- [ ] ~~Deleting the copied secret in `airflow` makes a **new** connection fail to authenticate~~ —
+      **this check cannot fail.** With the password injected as an environment variable, a running
+      pod keeps it: after deleting the secret, a new connection from the same pod succeeded. A new
+      pod does not reach authentication either — it stops at `CreateContainerConfigError`. Neither
+      proves which credential the application uses. Not replaced with a tested check
 
 Replication and failover:
 
-- [ ] `pg_stat_replication` on the primary has exactly one row with `state = streaming`
+- [x] `pg_stat_replication` on the primary has exactly one row with `state = streaming` —
+      `pg-meta-2|streaming|quorum`
 - [ ] A row inserted through `-rw` **before** a node loss is returned by a **new** connection through
-      `-rw` **after** it, from the application namespace
-- [ ] The pod backing `-rw` after the failover has a different name than the one recorded before
-- [ ] A write succeeds against the new primary after failover
-- [ ] The former primary rejoins and reaches `streaming` — not `Pending`, not stuck at catch-up
-- [ ] Stop the standby deliberately and observe which durability mode you actually configured: with
+      `-rw` **after** it, from the application namespace. **2026-11-28: no failover happened**, so
+      there was no "after" until the node came back; then every acknowledged row was there
+- [x] The pod backing `-rw` after the failover has a different name than the one recorded before —
+      for a switchover and for a deleted primary pod (promoted in 6 s, writable in 7 s); not for the
+      node loss, where nothing was promoted
+- [x] A write succeeds against the new primary after failover — after switchover and pod deletion
+- [x] The former primary rejoins and reaches `streaming` — not `Pending`, not stuck at catch-up
+- [x] Stop the standby deliberately and observe which durability mode you actually configured: with
       `preferred` writes continue, with `required` they block. Confirm by watching it, not by reading
-      the YAML — the field only means something once you have seen the behaviour
+      the YAML — the field only means something once you have seen the behaviour. 2026-11-28, standby
+      fenced with `kubectl cnpg fencing on`: writes continued, but the first commit took 3–6 s against
+      ~170 ms normally, and `synchronous_standby_names` still listed the fenced standby 30 s later
 
 Backup:
 
-- [ ] `pg_stat_archiver` shows a recent `last_archived_wal`, `failed_count = 0` and an empty
-      `last_failed_wal`. *(False pass: a `Backup` object in `Completed` state and a file in the bucket
-      say nothing about whether WAL archiving has been failing since.)*
-- [ ] **A restored cluster returns the sentinel rows**, and `count(*)` matches the source at backup
-      time. Until this has been done once, the backup is an untested assumption and should be
-      described that way to whoever is depending on it
-- [ ] The restore was performed into a separate `Cluster`, not over the live one
+- [x] `pg_stat_archiver` shows `last_archived_time` newer than `last_failed_time` (section 7.2).
+      *(False pass: a `Backup` object in `Completed` state and a file in the bucket say nothing about
+      whether WAL archiving has been failing since.)* Watched fail 2026-11-28: `archived_count 0`,
+      `failed_count 12`, while the cluster read `Cluster in healthy state` — the region problem in
+      section 3.1. The original condition, `failed_count = 0`, can never pass again after one failure
+- [x] **A restored cluster returns the sentinel rows.** The count includes rows written after the
+      backup, because recovery replays all archived WAL — section 7.3
+- [x] The restore was performed into a separate `Cluster`, not over the live one
 - [ ] The S3 endpoint resolves to something **outside** this cluster — or the gap is recorded
       somewhere a human will read it
 
@@ -923,16 +1061,23 @@ kubectl -n database get pvc
 kubectl get pv | grep database
 ```
 
-**Establish what deleting a `Cluster` does to its PVCs in a throwaway namespace before you need to
-know.** This document does not assert an answer, because it has not been run. What it does do is set
-`reclaimPolicy: Retain` on `longhorn-db` in step 2, so that even if the PVCs go, the underlying PVs
-stay `Released` and the data is recoverable rather than reclaimed. That protection has a cost: those
-PVs and their Longhorn volumes persist and consume disk until someone deletes them.
+**Deleting a `Cluster` deletes its PVCs.** Observed 2026-11-28: `kubectl -n database get pvc`
+returned nothing afterwards, and with `reclaimPolicy: Retain` both PVs went `Released` — even for a
+cluster whose initdb had never started. The data is recoverable rather than reclaimed; the cost is
+that it keeps its Longhorn disk reservation: in that run the `Released` WAL volume from a failed
+first attempt still held 10 Gi of one worker's schedulable space.
+
+**`kubectl delete pv` does not remove the Longhorn volume** when the policy is `Retain`. After
+deleting four PVs, all four `volumes.longhorn.io` were still there, `detached`, holding their space.
+Delete both, only after confirming the data is not wanted:
 
 ```bash
-kubectl delete pv <PV_NAME>                      # only after confirming the data is not wanted
-kubectl -n longhorn-system get volumes.longhorn.io
+kubectl delete pv <PV_NAME>
+kubectl -n longhorn-system delete volumes.longhorn.io <PV_NAME>   # same name as the PV
+kubectl -n longhorn-system get nodes.longhorn.io <WORKER> -o jsonpath='{.status.diskStatus.*.storageScheduled}{"\n"}'
 ```
+
+The scheduled figure dropped from 26,843,545,600 to 16,106,127,360 once the volumes went.
 
 The rest:
 
@@ -952,10 +1097,58 @@ behaviour and the reason a restore into a fresh cluster is possible at all.
 
 ---
 
+## Where this bit us
+
+From the 2026-11-28 run on EC2, on the target's shape: two 4 GB workers, Longhorn, Garage as S3.
+
+**One node loss took out both instances.** Section 0.3's single-replica StorageClass has no data
+locality, so Longhorn placed each volume's one replica on whichever worker it chose. The layout it
+chose was the worst one:
+
+| Volume | Pod ran on | Its only replica on |
+|---|---|---|
+| `pg-meta-1`, `pg-meta-1-wal` | `k8s-w2` | `k8s-w1` |
+| `pg-meta-2`, `pg-meta-2-wal` | `k8s-w1` | `k8s-w2` |
+
+Powering off `k8s-w2` removed the primary's pod and the standby's disk at once. The standby went to
+`CrashLoopBackOff` on `unable to move pg_wal directory … lstat …/pg_wal: input/output error`, its
+volumes `faulted`. Nothing was promotable. The cluster came back 91 s after the node did, with the
+same primary, and every acknowledged write present — but for the whole time the node was gone, the
+database was down. Longhorn documents `dataLocality: strict-local` for single-replica volumes that
+must stay on the workload's node; **it was not run here**, and is the first follow-up.
+
+**Stopping kubelet produced an outage with no failover at all**, because the old primary kept
+renewing its `Lease` (section 8.3).
+
+**Section 4's sizes cannot run on the nodes they were written for.** `4Gi` of memory against
+≈ 3.64 GiB allocatable: `Pending`, `Insufficient memory`, while the Cluster read `Setting up primary`.
+20 + 10 Gi of disk against ≈ 26.4 GiB schedulable per node with Garage beside it: `faulted`. The
+`Released` volumes from that first attempt kept 10 Gi more reserved until deleted by hand.
+
+**Archiving failed silently until the region was set** — about five minutes, by which point
+`failed_count` was 18. barman-cloud signed for `us-east-1`;
+Garage rejected it with a reason only Garage's log showed. `kubectl get cluster` said healthy
+throughout. Section 3.1.
+
+**The NetworkPolicy in 6.2 broke the operator and new replication connections** under a
+default-deny, while the existing replication stream kept `pg_stat_replication` looking normal.
+Section 6.2.
+
+**Smaller ones, each fixed in place:** the Helm path's deployment is `cnpg-cloudnative-pg`, not
+`cnpg-controller-manager`; `kubectl cnpg psql` defaults to the `postgres` database, so the sentinels
+went to the wrong one; the restore count includes post-backup rows; the secret-deletion check cannot
+fail; `kubectl delete pv` leaves the Longhorn volume behind.
+
+What went right: the operator, the plugin and the CRDs installed as documented on 1.31; `required`
+anti-affinity put the instances on distinct nodes; a switchover and a killed primary pod both
+promoted the standby, and the old primary rejoined `streaming` each time; `preferred` durability kept
+accepting writes with the standby fenced; backup and restore through the plugin worked against
+Garage once the region was set.
+
 ## Failure points documented upstream
 
-Nothing in this list was hit — nothing here has been run. These are the traps the upstream
-documentation names, each with the page it came from, all read on 2026-08-16.
+These are the traps the upstream documentation names, each with the page it came from, all read on
+2026-08-16. The 2026-11-28 run hit none of them; what it hit is above.
 
 **Kubernetes 1.31 is outside the support matrix.** CNPG 1.30 supports 1.34–1.36 and lists 1.31 as
 "tested, but not supported"; 1.29 does not cover it either. There is no currently maintained CNPG
@@ -1013,10 +1206,12 @@ binaries; with the plugin those live in a sidecar. ([postgres-containers](https:
 - [ ] Benchmark `longhorn-db` (one replica) against `longhorn` (two) with `pgbench` before the
       metadata store is load-bearing. The storage page asks for exactly this and section 0.3 picks a
       side on reasoning alone 📅 2026-09-30
-- [ ] Run [[s3-consumer-wiring]] Step 3 against `pg-objectstore.yaml` and confirm a real
-      `barman-cloud-backup` lists under `backup-list` against Garage through the operator's
-      `ObjectStore` CRD — only `barman-cloud` run by hand has been proven against Garage so far, not
-      through this plugin 📅 2026-09-15
+- [x] Prove the plugin's `ObjectStore` against Garage — done 2026-11-28: WAL archived, an on-demand
+      `Backup` reached `completed`, and a restore into a separate cluster returned the sentinel rows.
+      Needed the region from section 3.1
+- [ ] **Pin each single-replica volume to its instance's node** — test `dataLocality: strict-local`
+      on `longhorn-db`, then repeat the power-off in section 8.3 and confirm the standby survives and
+      is promoted. Until then, a single node loss is a full outage on this design 📅 2026-12-15
 
 ## Related
 

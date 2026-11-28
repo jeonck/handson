@@ -6,20 +6,22 @@ tags: [on-prem, storage, backup]
 stack: [kubernetes, longhorn, minio, s3, kubectl]
 summary: Point Longhorn at S3 or NFS storage that lives outside the cluster, schedule recurring backups, and prove the result by destroying a volume and restoring it. A backup that has never been restored is an untested assumption.
 source: handson
-env: Target — Kubernetes 1.31 (kubeadm, on-prem) · Longhorn 1.7 · MinIO or NFSv4 off-cluster · Ubuntu 24.04 LTS
-verified:
-verifiability: field
-verifiability-note: The property is surviving the loss of the cluster — it needs a second cluster to restore into, and retention only proves itself after retain+1 scheduled runs.
+env: Kubernetes 1.31.14 (kubeadm) · Longhorn 1.7.2 · external-snapshotter v8.7.0 · Ubuntu 24.04 — run 2026-11-28 on 3× AWS EC2 t3.medium, with a fourth EC2 instance as the NFSv4 target and an in-cluster Garage 2.3.0 for the S3 path; not on bare metal or a real NAS
+verified: 2026-11-28
+verifiability: partial
+verifiability-note: Cluster loss was a kubeadm reset and rebuild of the same three machines, with the NFS host outside them. Retention was watched on a 2-minute cron, not a daily one; a real NAS, and losing the building, stay unproven.
 duration: 30–45 min
 risk: medium
 ---
 
-> ⚠️ **This procedure has not been run.** It is drafted from Longhorn's documentation, so `verified`
-> is empty and the site lists it as needing verification. Unlike the rest of the on-prem chain, this
-> one cannot be rehearsed usefully on a throwaway cluster: the property under test is *survives the
-> cluster being gone*, and a lab that is created and destroyed in one sitting cannot demonstrate it.
-> Treat every command below as unproven, and see [Which checks can actually fail](#which-checks-can-actually-fail)
-> before trusting the checklist.
+> **Run 2026-11-28, including the part this document said a lab could not do.** On three EC2
+> instances, with a fourth instance outside the cluster holding an NFS export: backup, restore into a
+> new PVC, a recurring job watched firing and pruning, and then **the cluster itself destroyed** —
+> `kubeadm reset` on all three nodes, `/var/lib/longhorn` deleted — and rebuilt from nothing. The new
+> cluster, pointed at the same export, listed the old cluster's backups and restored a volume
+> byte-identical to the checksums taken before the wipe. Six things did not work as written; see
+> [Where this bit us](#where-this-bit-us). What a lab still cannot show: a real NAS's behaviour, and a
+> disaster that takes the building.
 
 [[longhorn-storage-onprem]] left this open, and the reason it matters is in the sentence that closed it: **Longhorn snapshots live on the same disks as the data.** A snapshot rolls back a bad deploy. It does nothing about a failed disk, a deleted namespace, a `kubectl delete pvc` typed in the wrong context, or the cluster itself going away. Those need a copy somewhere else.
 
@@ -85,7 +87,7 @@ kubectl -n longhorn-system create secret generic longhorn-backup-secret \
 
 `AWS_ENDPOINTS` needs the scheme and the port. Without the scheme Longhorn builds a URL that never resolves, and the failure appears as an unavailable target rather than as a malformed setting.
 
-Now the target itself. The `region` segment is required even for MinIO, which ignores it — `us-east-1` is the conventional filler:
+Now the target itself. The `region` segment is required even for MinIO, which ignores it — `us-east-1` is the conventional filler **for MinIO only**. Other servers check it. Against Garage on 2026-11-28, `@us-east-1` made the target `available: false` with `AuthorizationHeaderMalformed … unexpected scope: '…/us-east-1/s3/aws4_request', expected: '…/garage/s3/aws4_request'`; `@garage` made it `true`:
 
 ```bash
 kubectl -n longhorn-system patch settings.longhorn.io backup-target \
@@ -97,7 +99,16 @@ kubectl -n longhorn-system patch settings.longhorn.io backup-target-credential-s
 
 ## 1B. NFS target
 
-The export must be NFSv4 and writable by the nodes. Longhorn mounts it from inside its own pods, so squashing rules that work for an interactive user may still block it.
+The export must be NFSv4 and writable by the nodes. Longhorn writes as root from inside its own pods, so **the export needs `no_root_squash`** — and its absence is not caught by section 2's check. On 2026-11-28 the default export (`root_squash`) gave `available: true`, and the first backup then failed `permission denied`. What worked, on the NFS host:
+
+```text title="/etc/exports"
+/exports/longhorn-backups <NODE_CIDR>(rw,sync,no_subtree_check,no_root_squash)
+```
+
+```bash
+sudo exportfs -ra
+sudo exportfs -v      # the line must read no_root_squash
+```
 
 ```bash
 kubectl -n longhorn-system patch settings.longhorn.io backup-target \
@@ -121,7 +132,7 @@ kubectl -n longhorn-system get backuptargets.longhorn.io default \
   -o jsonpath='{.status.available}{"\t"}{.status.conditions[*].message}{"\n"}'
 ```
 
-The pass condition is `.status.available` equal to `true`. Anything else means the credentials, the endpoint, or the bucket is wrong, and the message says which. An unreachable endpoint usually leaves the field empty rather than `false`.
+`.status.available` equal to `true` is **necessary and not sufficient**. Anything else means the credentials, the endpoint, the region or the bucket is wrong, and the message says which — watched 2026-11-28 for a wrong region and for `NoSuchBucket … Bucket not found`. But `available` only proves Longhorn can *list* the target. With an NFS export that squashed root, it read `true` while every backup failed `permission denied`. The pass condition is `available: true` **and** one manual backup reaching `Completed` in section 3.
 
 > **Expected output that looks wrong:** immediately after configuring the target, `kubectl -n longhorn-system get backups` prints nothing. That is correct — there are no backups yet, and Longhorn only lists what it finds in the target. An empty list is also what an unreachable target produces, which is exactly why `.status.available` above is the check and this is not.
 
@@ -140,7 +151,30 @@ VOL=$(kubectl get pvc <PVC_NAME> -o jsonpath='{.spec.volumeName}')
 kubectl -n longhorn-system get volumes.longhorn.io "$VOL"
 ```
 
-Trigger the backup from the UI (Volume → Create Backup), or declaratively with a `Snapshot`/`Backup` pair. The UI path is the one Longhorn documents; the CRD path is scriptable but its field names have moved between releases, so check them against the version you installed.
+Trigger the backup from the UI (Volume → Create Backup), or declaratively with a `Snapshot`/`Backup` pair. The UI path is the one Longhorn documents; the CRD path is scriptable but its field names have moved between releases, so check them against the version you installed. This pair is what ran on 1.7.2:
+
+```yaml title="manual-backup.yaml"
+apiVersion: longhorn.io/v1beta2
+kind: Snapshot
+metadata:
+  name: <SNAPSHOT_NAME>
+  namespace: longhorn-system
+spec:
+  volume: <VOLUME_NAME>
+  createSnapshot: true
+---
+apiVersion: longhorn.io/v1beta2
+kind: Backup
+metadata:
+  name: <BACKUP_NAME>
+  namespace: longhorn-system
+  labels:
+    backup-volume: <VOLUME_NAME>
+spec:
+  snapshotName: <SNAPSHOT_NAME>
+```
+
+Apply the `Snapshot` and give it a few seconds before the `Backup`. A failed backup does not retry; delete it and create another with a new name.
 
 ```bash
 kubectl -n longhorn-system get backups
@@ -164,6 +198,7 @@ metadata:
   name: daily-backup
   namespace: longhorn-system
 spec:
+  name: daily-backup         # required — must match metadata.name
   cron: "0 2 * * *"          # 02:00 in the cluster's timezone — check what that is
   task: backup
   groups:
@@ -176,6 +211,10 @@ spec:
 kubectl apply -f recurring-backup.yaml
 kubectl -n longhorn-system get recurringjobs
 ```
+
+Without `spec.name` the webhook rejects the object: on 2026-11-28 this file as first written returned
+`The request is invalid: : invalid job {Name: Groups:[default] Task:backup Cron:0 2 * * * Retain:7 …}`,
+and the same file with the `name:` line was created.
 
 **`groups: [default]` does not mean "every volume".** It means volumes that carry the default group label, and Longhorn places volumes there when they have no other recurring job. Confirm which volumes it actually covers rather than assuming — this is the check that catches a volume created later with an explicit group and silently excluded:
 
@@ -195,6 +234,7 @@ metadata:
   name: hourly-snapshot
   namespace: longhorn-system
 spec:
+  name: hourly-snapshot
   cron: "0 * * * *"
   task: snapshot
   groups: [default]
@@ -217,6 +257,17 @@ kubectl -n longhorn-system get volumes.longhorn.io "$VOL" \
 `lastBackupAt` moving past the scheduled time is the pass condition. To avoid waiting overnight the first time, set the cron a few minutes ahead, watch it fire, then set the real schedule.
 
 Retention is a separate property again, and it only demonstrates itself after `retain + 1` runs. Until you have watched the oldest backup disappear, retention is configured but unproven — do not assume it works, and do not assume it does not.
+
+Watched 2026-11-28 with `cron: "*/2 * * * *"` and `retain: 2`. Listing the backups of one volume
+before and after the 21:08 run:
+
+```text
+21:07:04  bk-manual-2 (20:54:52)  backup-d2e76d67… (21:04:18)  backup-e864a4e0… (21:06:18)
+21:08:25  bk-manual-2 (20:54:52)  backup-e864a4e0… (21:06:18)  backup-7b277efa… (21:08:18)
+```
+
+The oldest of the job's backups went as the new one arrived; the manual backup was not counted
+against the job's `retain`. `lastBackupAt` moved to each run's time.
 
 ---
 
@@ -287,7 +338,16 @@ spec:
     apiGroup: snapshot.storage.k8s.io
 ```
 
-This needs the CSI snapshot CRDs and controller, which kubeadm does not install and Longhorn does not bundle. If `kubectl get volumesnapshotclass` returns `no matches for kind`, install the external-snapshotter CRDs and controller first — and add that to this document once you know which version you used.
+This needs the CSI snapshot CRDs and controller, which kubeadm does not install and Longhorn does not bundle. `kubectl get volumesnapshotclass` said `error: the server doesn't have a resource type "volumesnapshotclass"` on 2026-11-28 (`kubectl apply` of the manifest says `no matches for kind`). What was installed, pinned:
+
+```bash
+kubectl kustomize "https://github.com/kubernetes-csi/external-snapshotter/client/config/crd?ref=v8.7.0" | kubectl create -f -
+kubectl -n kube-system kustomize "https://github.com/kubernetes-csi/external-snapshotter/deploy/kubernetes/snapshot-controller?ref=v8.7.0" | kubectl -n kube-system create -f -
+kubectl -n kube-system rollout status deploy/snapshot-controller --timeout=180s
+```
+
+With those, the manifest above ran unchanged: `snapshotHandle: bs://<VOLUME_NAME>/<BACKUP_NAME>`
+takes the `Backup` object's name.
 
 ```bash
 kubectl apply -f restore.yaml
@@ -304,6 +364,30 @@ kubectl run restore-check --rm -it --restart=Never --image=busybox:1.36 \
 
 The pass condition is **byte-identical checksums to the ones you kept**, not "the pod started" and not "there are files in /data".
 
+Two things about that check pod. `md5sum /data/*` prints `md5sum: can't read '/data/lost+found': Is a
+directory` on an ext4 volume — not a failure. And **the PVC binds before the restore finishes**: run
+the pod immediately and its attach is `Aborted` while Longhorn is still restoring, and `kubectl run
+--rm` gives up after a minute and deletes the pod, printing nothing. Wait for the volume first, or give
+the pod more time with `--pod-running-timeout=5m`:
+
+```bash
+kubectl -n longhorn-system get volumes.longhorn.io <RESTORED_PV> -o jsonpath='{.status.restoreRequired}{"\n"}'   # false = done
+```
+
+### 5.1 Restore into a different cluster
+
+The property this document exists for. Run 2026-11-28 like this: checksums taken and **saved off the
+cluster**; backups on the NFS host only; every node `kubeadm reset -f` and `/var/lib/longhorn`
+deleted; a new cluster built with `kubeadm init` (new CA); Longhorn, the snapshot controller and the
+same `backup-target` installed. The new cluster's `kubectl -n longhorn-system get backups` listed
+the old cluster's backups by their old names, and the restore above, run unchanged against one of
+them, returned checksums identical to the saved ones.
+
+Two things from the old cluster survived the reset on the nodes and had to be handled: the old
+volumes' **iSCSI sessions stayed logged in** (`iscsiadm -m session` still listed them, pointing at
+pod IPs from the destroyed cluster), and on one worker **multipathd claimed the restored volume** —
+see [Where this bit us](#where-this-bit-us).
+
 ```bash
 kubectl delete pvc restored-data
 kubectl delete volumesnapshot restore-snap
@@ -317,27 +401,27 @@ Following the repository's rule that a verification step earns its place only if
 
 | Check | Catches | Status |
 |---|---|---|
-| `.status.available == true` on the BackupTarget | wrong endpoint, wrong credentials, unreachable host | reads the property; **never watched fail** |
-| `STATE: Completed` on a Backup | an upload that errored | reads a proxy: proves transfer, not restorability |
-| Restore to a new PVC + checksum match | corrupt, empty, or unrestorable backups | reads the property; the check this document exists for |
-| `lastBackupAt` past the scheduled time | a schedule that never fires | reads the property; needs one real firing |
-| Retention: oldest backup disappears | a retention setting that does nothing | **unproven** — needs `retain + 1` runs |
+| `.status.available == true` on the BackupTarget | wrong endpoint, wrong credentials, wrong region, missing bucket | watched fail 2026-11-28 (region, `NoSuchBucket`); **false pass** for a target it can list but not write — `root_squash` |
+| `STATE: Completed` on a Backup | an upload that errored | watched fail (`Error`, `permission denied`); proves transfer, not restorability |
+| Restore to a new PVC + checksum match | corrupt, empty, or unrestorable backups | passed 2026-11-28, in the same cluster and in a rebuilt one; not watched fail |
+| `lastBackupAt` past the scheduled time | a schedule that never fires | watched pass on a 2-minute cron |
+| Retention: oldest backup disappears | a retention setting that does nothing | watched pass on `retain: 2` — the oldest of the job's backups went at the 21:08 run |
 | Target host is outside the cluster | the circular-dependency trap | reads the property, but only at configuration time |
 | Reachability from a pod | node-level firewall or routing gaps | reads a proxy: covers one node, not all of them |
 
-Nothing in this table has been observed failing, because the document has not been run. Every "reads the property" claim is reasoning, not evidence, until someone breaks the thing on purpose — point the target at a bucket that does not exist, corrupt a backup, stop the NFS export mid-restore — and records what each check said.
+Still not done: corrupting a backup, and stopping the NFS export mid-restore. Until someone does, the restore check has only ever been seen to pass.
 
 ## Verification checklist
 
-- [ ] The backup target host is **not** served by this cluster (`getent hosts <BACKUP_HOST>` returns an address outside the MetalLB pool)
-- [ ] `kubectl -n longhorn-system get backuptargets.longhorn.io default -o jsonpath='{.status.available}'` prints `true`
-- [ ] A manual backup reaches `STATE: Completed` — noting this proves upload only
-- [ ] **A restore into a differently-named PVC produces byte-identical checksums to the original**
-- [ ] `kubectl -n longhorn-system get recurringjobs` lists the job, and every volume you expect appears in the `default` group
-- [ ] `lastBackupAt` on a volume moves past a scheduled cron time you waited through
-- [ ] Credentials live in a secret in `longhorn-system`, and the plaintext is not in anyone's shell history
+- [x] The backup target host is **not** served by this cluster (`getent hosts <BACKUP_HOST>` returns an address outside the MetalLB pool) — a separate machine, outside the node list
+- [x] `kubectl -n longhorn-system get backuptargets.longhorn.io default -o jsonpath='{.status.available}'` prints `true` — **and section 3's manual backup completes**; `true` alone passed on an export that refused writes
+- [x] A manual backup reaches `STATE: Completed` — noting this proves upload only
+- [x] **A restore into a differently-named PVC produces byte-identical checksums to the original** — in the same cluster, and in a cluster rebuilt from nothing (section 5.1)
+- [x] `kubectl -n longhorn-system get recurringjobs` lists the job, and every volume you expect appears in the `default` group
+- [x] `lastBackupAt` on a volume moves past a scheduled cron time you waited through
+- [x] Credentials live in a secret in `longhorn-system`, and the plaintext is not in anyone's shell history
 - [ ] The restore procedure is written down somewhere reachable **when the cluster is down** — a runbook stored only on this cluster is not available during the outage it is for
-- [ ] Retention marked as configured-but-unproven until `retain + 1` runs have passed
+- [x] Retention marked as configured-but-unproven until `retain + 1` runs have passed — watched on a 2-minute cron; a daily job's retention is proven only after its own `retain + 1` days
 
 ## Rollback
 
@@ -358,9 +442,46 @@ kubectl -n longhorn-system get backups     # empty now — Longhorn lists from t
 
 The backups still exist in the bucket or the export. Clearing the setting only disconnects Longhorn from them, and re-pointing at the same target brings the list back. Deleting the data is a separate, deliberate act on `<BACKUP_HOST>` — which is the correct shape for a rollback of a backup system.
 
+## Where this bit us
+
+From the 2026-11-28 run.
+
+**`available: true` on a target that refused every write.** The NFS export used the default
+`root_squash`. Longhorn could list it, so section 2's check passed; the first backup went to `Error`
+with `permission denied` and the export stayed empty. `no_root_squash` fixed it, and the same backup
+then reached `Completed` with 51 MB on the export. Section 1B and section 2 now say so.
+
+**The RecurringJob manifests were rejected as written.** Both needed `spec.name`. Section 4.
+
+**The `us-east-1` filler only works for MinIO.** Garage checks the region; `@garage` was needed.
+Section 1A.
+
+**The restore check printed nothing, twice, on a correct restore.** First because the check pod
+raced the restore — PVC `Bound`, attach `Aborted`, `kubectl run --rm` gave up. Then because multipathd
+on that worker had claimed the restored volume: `MountDevice failed … already mounted or mount point
+busy`, `dmesg` repeating `Can't open blockdev`, `lsblk` showing the iSCSI disk under `mpatha`. This
+run had skipped [[longhorn-storage-onprem]] step 1.2, which exists for exactly this, and it surfaced
+only here — hours in, on a later volume, after the cluster rebuild. Blacklisting `sd*` in
+`/etc/multipath.conf` and flushing the map cleared it, and the checksums then matched.
+
+**`kubeadm reset` leaves the old cluster's iSCSI sessions logged in.** After the wipe, a worker still
+held sessions for two volumes of the destroyed cluster, aimed at pod IPs that the new cluster was
+free to reuse. They did no visible harm in this run; log them out before reusing a node:
+
+```bash
+sudo iscsiadm -m session
+sudo iscsiadm -m node -U all
+```
+
+**The CSI snapshot CRDs were absent**, as section 5 predicted. external-snapshotter v8.7.0 fixed it.
+
+What went right: the `bs://<VOLUME>/<BACKUP>` handle and the `VolumeSnapshotClass` `type: bak` worked
+exactly as written; the rebuilt cluster found the old backups with nothing but the `backup-target`
+setting; retention pruned only the job's own backups.
+
 ## Failure points documented upstream
 
-Drafted from Longhorn's documentation. **None of these have been hit here**, because this document has not been run.
+Drafted from Longhorn's documentation. Of these, the 2026-11-28 run hit the squashing one and the CSI-CRD one; the rest were not hit.
 
 **Credential secret outside `longhorn-system`** — invisible to Longhorn; the target reports unavailable while the secret plainly exists. Section 1A. ([Longhorn — set up a backup target](https://longhorn.io/docs/1.7.2/snapshots-and-backups/backup-and-restore/set-backup-target/))
 
@@ -378,9 +499,9 @@ Drafted from Longhorn's documentation. **None of these have been hit here**, bec
 
 ## Follow-ups
 
-- [ ] Break it deliberately: point at a non-existent bucket, stop the NFS export mid-restore, corrupt a backup — and record what each check said 📅 2026-09-30
-- [ ] Restore into a **different cluster**, which is the only test of the property this document actually claims
-- [ ] Install the CSI external-snapshotter and pin its version here, or document the UI restore path instead
+- [ ] Break it deliberately: stop the NFS export mid-restore, corrupt a backup — and record what each check said. The non-existent bucket, a wrong region and a root-squashing export were done 2026-11-28 📅 2026-09-30
+- [x] Restore into a **different cluster**, which is the only test of the property this document actually claims — done 2026-11-28, section 5.1
+- [x] Install the CSI external-snapshotter and pin its version here — v8.7.0, section 5
 - [ ] Alert on `lastBackupAt` falling behind — a schedule that stops firing is silent otherwise
 - [ ] Store the restore procedure somewhere that does not depend on this cluster being up
 

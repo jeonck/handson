@@ -6,24 +6,31 @@ tags: [on-prem, storage, object-storage, s3, data-platform]
 stack: [kubernetes, garage, helm, longhorn, ingress-nginx, cert-manager, kubectl]
 summary: Stand up an S3-compatible endpoint for Trino, Spark, Airflow, barman-cloud and Longhorn's backup target. One Garage instance at replication factor 1 with Longhorn owning redundancy — and Garage terminates no TLS at all, which is what makes the in-cluster side simpler than MinIO's.
 source: handson
-env: Garage 2.3.0 (AGPLv3) · Kubernetes 1.31.14 (kubeadm) · Longhorn 1.7.2 · Helm 3 · in-tree chart at script/helm
-verified: 2026-08-17
+env: Garage 2.3.0 (AGPLv3) · Kubernetes 1.31.14 (kubeadm, Calico 3.28.2) · Longhorn 1.7.2 · ingress-nginx chart 4.11.3 · cert-manager 1.16.2 · MetalLB 0.14.8 · Helm 3.22 · in-tree chart at script/helm — run on 3× AWS EC2 t3.medium (2026-11-28), not on bare metal; barman-cloud run earlier on kind (2026-08-17)
+verified: 2026-11-28
 verifiability: partial
-verifiability-note: Chart install, the layout trap, bucket/key/permissions, the full multipart API and barman-cloud end to end were run on kind. The storage layer underneath was kind's local-path, not Longhorn; the ingress/TLS path and Longhorn's backupstore were not exercised.
+verifiability-note: Sections 1–7, the checklist and a powered-off node ran on EC2 on Longhorn. The ingress was reached through kube-proxy from inside the cluster, never from a LAN workstation — a VPC cannot carry MetalLB L2.
 duration: 45–75 min
 risk: medium
 ---
 
-> **Partly verified on 2026-08-17, on a two-node kind cluster.** Sections 1–7 were executed and the
+> **Verified 2026-11-28 on three EC2 instances, on Longhorn.** Sections 1–7 and every checklist item
+> ran, on the storage this document is written for, and the node under `garage-0` was powered off
+> to test the premise the whole design rests on. The premise held for the data and **not** for the
+> recovery: the object came back byte-identical on the other node, but only after a human
+> force-deleted the pod and six more minutes passed — see [Where this bit us](#where-this-bit-us).
+> The ingress was tested through ingress-nginx and its certificate, but from a cluster node rather
+> than a LAN workstation, because a VPC cannot carry MetalLB L2.
+>
+> **Earlier, 2026-08-17, on a two-node kind cluster.** Sections 1–7 were executed and the
 > chart values corrected from what the chart actually ships. barman-cloud was driven against the
 > resulting endpoint end to end — WAL archived and restored byte-identical, a base backup taken, and
 > a restored cluster returning exactly the rows that existed at backup time and none of the ones
 > added after it.
 >
-> **What was not exercised, and is therefore still documentation rather than observation:** the
-> storage layer was kind's local-path provisioner, **not Longhorn**, so the "Longhorn owns
-> redundancy" premise this document rests on is untested; the ingress and TLS path in section 6; and
-> Longhorn's own backupstore against this endpoint. See the Follow-ups.
+> That run used kind's local-path provisioner rather than Longhorn, which is what the 2026-11-28 run
+> closed. Still not exercised: Longhorn's backupstore writing *backups* into this endpoint — the
+> target connected and listed, and the backups themselves went to NFS. See the Follow-ups.
 
 An S3 endpoint for the data platform: [[trino-query-engine-onprem]], [[spark-on-k8s-onprem]],
 [[airflow-orchestration-onprem]] remote logging, [[postgresql-cnpg-onprem]]'s barman-cloud backups,
@@ -261,7 +268,29 @@ kubectl -n garage get svc
 
 On the 2026-08-17 run the chart created **`garage`** and **`garage-headless`**, both exposing
 **3900** (S3 API) and **3902**, which makes the in-cluster URL above correct as written for a release
-named `garage` in a namespace named `garage`.
+named `garage` in a namespace named `garage`. The 2026-11-28 run created the same two.
+
+**Every client must sign for region `garage`.** The chart writes `s3_region = "garage"` into
+`garage.toml`, and Garage rejects a request signed for any other region. Three consumers on
+2026-11-28 each defaulted to a different AWS region and each got a bare `400`:
+
+| Client | Signed for | Where to set `garage` |
+|---|---|---|
+| barman-cloud ([[postgresql-cnpg-onprem]]) | `us-east-1` | `ObjectStore` → `s3Credentials.region`, a Secret key |
+| S3A ([[spark-on-k8s-onprem]]) | `us-east-2` | `spark.hadoop.fs.s3a.endpoint.region` |
+| Longhorn backup target ([[longhorn-backup-target-onprem]]) | the region segment you type | `s3://<BUCKET>@garage/` |
+
+The client never says why. barman logged `An error occurred (400) when calling the HeadBucket
+operation: Bad Request`; S3A logged `Status Code: 400 … null: null`. The reason is only in Garage's
+own log, so that is where to look first:
+
+```bash
+kubectl -n garage logs garage-0 -c garage | grep 'unexpected scope'
+```
+
+```text
+error 400 Bad Request, Authorization header malformed, unexpected scope: '20261128/us-east-1/s3/aws4_request', expected: '20261128/garage/s3/aws4_request'
+```
 
 **Off-cluster** access goes through ingress-nginx with a certificate from the internal CA:
 
@@ -328,19 +357,43 @@ Grant `--owner` only where the key genuinely needs to manage the bucket itself.
 Every item states a pass condition precisely enough to be wrong, and several name the false pass
 sitting next to them.
 
-- [ ] `kubectl -n garage get pod` — `1/1`, not merely `Running`
-- [ ] `garage status` shows the node **with a role, zone and capacity**. **False pass:** a node
-  appears in `status` as soon as it is connected, before any layout exists — and stores nothing
-- [ ] `garage layout show` reports the applied version, and it is the version you applied
-- [ ] `kubectl -n longhorn-system get volumes.longhorn.io` — both Garage volumes `attached` / **`healthy`**, not merely `attached`
-- [ ] Put an object with the scoped key, record its checksum, get it back, **checksums match**
-- [ ] **The object survives the pod being destroyed.** `kubectl -n garage delete pod garage-0`, wait for the StatefulSet to bring it back, then get the object again and compare checksums. This is the check that tests the storage layer rather than the API
+- [x] `kubectl -n garage get pod` — `1/1`, not merely `Running`. 2026-11-28: `1/1` after 20 s
+- [x] `garage status` shows the node **with a role, zone and capacity**. **False pass:** a node
+  appears in `status` as soon as it is connected, before any layout exists — and stores nothing.
+  Watched both sides 2026-11-28: `NO ROLE ASSIGNED` under `HEALTHY NODES`, and a `bucket create` in
+  that state failed `InternalError (500): Internal error: Layout not ready`; after `apply`, `dc1`
+  and the capacity. `-c 8G` displays as `7.5 GiB` — the flag is decimal gigabytes, the display is
+  binary
+- [x] `garage layout show` reports the applied version, and it is the version you applied —
+  `Current cluster layout version: 1`
+- [x] `kubectl -n longhorn-system get volumes.longhorn.io` — both Garage volumes `attached` / **`healthy`**, not merely `attached`.
+  2026-11-28: `healthy` only after fixing the StorageClass replica count in [[longhorn-storage-onprem]] — with that
+  document's earlier command, a PVC from the same StorageClass came up `degraded`
+- [x] Put an object with the scoped key, record its checksum, get it back, **checksums match** — 4 KiB
+  and 32 MiB objects, md5 identical
+- [x] **The object survives the pod being destroyed.** `kubectl -n garage delete pod garage-0`, wait for the StatefulSet to bring it back, then get the object again and compare checksums. This is the check that tests the storage layer rather than the API.
+  2026-11-28: the replacement pod landed on the *other* worker, Longhorn reattached both volumes there,
+  and the 32 MiB object's md5 matched
+- [x] **The object survives the node being powered off** — and the endpoint does not come back on its
+  own. See [Where this bit us](#where-this-bit-us): byte-identical after recovery, but recovery needed a
+  forced pod delete and about six minutes more
 - [x] **A multipart upload completes.** Verified 2026-08-17: a 32 MiB `aws s3 cp` round-tripped with matching md5, and the explicit API path — `create-multipart-upload`, two `upload-part`, `list-parts`, `complete-multipart-upload`, plus `abort-multipart-upload` — all succeeded. S3A and barman-cloud both depend on this, and a single small `PutObject` exercises none of it
-- [ ] **The scoped key is denied on a bucket it was not granted.** Create a second bucket, do not grant the key, and confirm the write is refused. **Run the denial** — a key that works where it should proves nothing about where it should not
-- [ ] An unimplemented endpoint returns **501 Not Implemented** (try `GetBucketPolicy`). This confirms both that you are talking to Garage and that the client tolerates the boundary
-- [ ] From a workstation with the internal CA trusted and **no `-k`**: `https://<S3_HOST>/` completes the TLS handshake. **False pass:** a `curl` from inside the cluster to the Service proves nothing about the ingress path — it never touches ingress-nginx or the certificate
-- [ ] An upload larger than 1 MiB succeeds **through the ingress route**, not only through the Service — this is what `proxy-body-size` is for
-- [ ] Deleting a test bucket frees space: Longhorn's used capacity for the data volume drops
+- [x] **The scoped key is denied on a bucket it was not granted.** Create a second bucket, do not grant the key, and confirm the write is refused. **Run the denial** — a key that works where it should proves nothing about where it should not.
+  2026-11-28: `PutObject` and `ListObjectsV2` on the ungranted bucket both `AccessDenied … Operation is not allowed for this key`; the same key's write to its own bucket succeeded in the same minute
+- [x] An unimplemented endpoint returns **501 Not Implemented** (try `GetBucketPolicy`). This confirms both that you are talking to Garage and that the client tolerates the boundary —
+  `HTTP/1.1" 501`, `Unimplemented action: GetBucketPolicy`
+- [x] From a workstation with the internal CA trusted and **no `-k`**: `https://<S3_HOST>/` completes the TLS handshake. **False pass:** a `curl` from inside the cluster to the Service proves nothing about the ingress path — it never touches ingress-nginx or the certificate.
+  2026-11-28, from a cluster node to the **ingress address** (`--resolve <S3_HOST>:443:<INGRESS_IP>`),
+  which does go through ingress-nginx and its certificate: `verify=0`, issuer the internal CA, `403`
+  for the unauthenticated request; the same `curl` without `--cacert` failed. Not from a LAN machine.
+  `openssl x509 -noout -subject` prints an empty `subject=` — the ingress-shim certificate carries the
+  name only in its SAN, which is correct
+- [x] An upload larger than 1 MiB succeeds **through the ingress route**, not only through the Service — this is what `proxy-body-size` is for.
+  Watched both 2026-11-28: a 5 MiB `PutObject` through the ingress returned an ETag; with the annotation
+  removed the same upload failed `An error occurred (413) … Request Entity Too Large`
+- [x] Deleting a test bucket frees space: Longhorn's used capacity for the data volume drops —
+  **but only after two delays you have to wait out or trigger.** See [Where this bit us](#where-this-bit-us);
+  checked immediately, this fails on a correct system
 
 ## Rollback
 
@@ -370,9 +423,68 @@ kubectl delete namespace garage
 Anything holding data in this bucket — CNPG backups, Airflow logs, Iceberg tables — loses it here.
 Check what points at this endpoint before running that line.
 
+## Where this bit us
+
+From the 2026-11-28 run on EC2 and Longhorn.
+
+**The node-loss premise holds for the data and not for the recovery.** The design above says a node
+loss means "Longhorn reattaches the volume and the pod restarts on the survivor". The worker under
+`garage-0` first had kubelet stopped, then was powered off (UTC, 2026-11-28):
+
+| Time | What happened |
+|---|---|
+| 19:47:49 | kubelet stopped on the worker. The Garage container kept running |
+| ~19:48:30 | Node `Unknown` (`NotReady`). Kubernetes marks every pod on such a node unready; the Service's endpoint went `ready=false`, and from the first valid probe on (19:52) in-cluster clients got `Connection refused` from the ClusterIP |
+| ~19:53 | Eviction marked `garage-0` for deletion. It stayed `Terminating` — a StatefulSet does not create a replacement until the old pod is confirmed gone, and nothing can confirm it on a node without a kubelet. Longhorn's `node-down-pod-deletion-policy` was `do-nothing`, its default |
+| 19:54:50 | Instance powered off. No change: still `Terminating`, still refused |
+| 19:58:07 | `kubectl -n garage delete pod garage-0 --force --grace-period=0` |
+| 19:58–20:04 | The new pod went to the surviving worker and sat with `Multi-Attach error … Volume is already exclusively attached to one node` until the attach-detach controller force-detached |
+| 20:04:20 | `1/1` on the survivor; the probe object read back with the same md5 |
+
+So "Longhorn owns redundancy" is true for the bytes. The endpoint was down for 16 minutes, and it
+would have stayed down without the forced delete. Two documented ways to remove the human —
+Longhorn's `node-down-pod-deletion-policy: delete-both-statefulset-and-deployment-pod`, and the
+Kubernetes `node.kubernetes.io/out-of-service` taint for non-graceful shutdown — were **not** run here.
+
+Probe from a pod on a node you are *not* breaking. The first S3 probe in this run lived on the stopped
+node, and reported `DOWN` for the wrong reason — `kubectl exec` needs that node's kubelet.
+
+**"Deleting a bucket frees space" failed twice before it passed.** After uploading 200 MiB and then
+deleting every object and the bucket:
+
+| When | Filesystem used | Longhorn `actualSize` |
+|---|---|---|
+| after upload | — | 490,496,000 |
+| bucket deleted, +120 s | 245,216 KB | 490,496,000 |
+| +21 min (past Garage's block GC) | 1,572 KB | 490,496,000 |
+| after `fstrim` on the volume's mount | — | 240,939,008 |
+
+Garage deletes unreferenced blocks only after `BLOCK_GC_DELAY` — 600 seconds, in
+`src/block/manager.rs` at v2.3.0. Longhorn then keeps counting freed filesystem blocks until the
+filesystem is trimmed. Run it on the node holding the volume:
+
+```bash
+sudo fstrim -v /var/lib/kubelet/pods/<POD_UID>/volumes/kubernetes.io~csi/<PV_NAME>/mount
+```
+
+Longhorn documents a `filesystem-trim` recurring-job task for doing this on a schedule; it was not run
+here.
+
+**The prerequisite Longhorn install made every volume `degraded`.** [[longhorn-storage-onprem]]'s
+command at the time set `defaultReplicaCount=2`, which does not reach the `longhorn` StorageClass; a
+PVC came up with three replicas, one unschedulable. Garage's two volumes were `healthy` only after
+`persistence.defaultClassReplicaCount=2`. That document is corrected.
+
+**Every non-Garage-aware client signed for the wrong region.** Section 6 now says so, with the line to
+grep for. Three clients, three different defaults, the same bare `400`.
+
+What went right: every corrected value in sections 2–3 matched the chart at v2.3.0; the layout trap
+reproduced exactly as the 2026-08-17 note describes; the denial, the 501 and the 413 each failed the
+way the checklist says they should.
+
 ## Failure points documented upstream
 
-Nothing bit us; nothing has been run. These come from Garage's own documentation.
+These come from Garage's own documentation. The layout entry was hit, on both runs.
 
 **LMDB and unclean shutdowns** — LMDB is the default engine since 0.9.0 and the configuration
 reference notes limitations "regarding unclean shutdowns and architecture portability". On
@@ -402,8 +514,9 @@ capability answer will retry it. (same page)
 - [ ] Re-point the four consumers at this endpoint — the procedure is now written, [[s3-consumer-wiring]], but nobody has run it. [[trino-query-engine-onprem]], [[spark-on-k8s-onprem]], [[postgresql-cnpg-onprem]] and [[airflow-orchestration-onprem]] still carry `https://` and a CA-trust requirement written for MinIO, which Garage does not need in-cluster 📅 2026-08-30
 - [ ] Set resource requests from `kubectl top pod` under a real load — upstream publishes no minimum, so the first numbers have to be measured rather than copied
 - [x] Prove barman-cloud against Garage — done 2026-08-17: `check-wal-archive`, WAL archive and restore byte-identical, `barman-cloud-backup`, `backup-list`, and a `barman-cloud-restore` into a separate cluster that came up with exactly the rows present at backup time and none added after it, with WAL fetched back from Garage during recovery
-- [ ] Prove **Longhorn's backupstore** against Garage. **Could not be done on kind:** `iscsid` refuses to start inside a rootless-podman node — the unit is skipped by `ConditionVirtualization=!private-users`, and run by hand it exits with `failed to mlockall`. Needs a rootful container runtime, a Linux host, or real VMs 📅 2026-09-15
-- [ ] Re-run sections 3–5 with **Longhorn** as the StorageClass. The 2026-08-17 run used kind's local-path, so the premise this whole document rests on — that Longhorn owns redundancy underneath a factor-1 Garage — is still unobserved 📅 2026-09-15
+- [ ] Prove **Longhorn's backupstore** against Garage. 2026-11-28 got as far as the target: `s3://<BUCKET>@garage/` reported `available: true`, `@us-east-1` and a missing bucket both reported `false` with the reason. No backup was written to Garage — that run's backups went to an off-cluster NFS export, per [[longhorn-backup-target-onprem]]. **Could not be done on kind:** `iscsid` refuses to start inside a rootless-podman node — the unit is skipped by `ConditionVirtualization=!private-users`, and run by hand it exits with `failed to mlockall`. Needs a rootful container runtime, a Linux host, or real VMs 📅 2026-09-15
+- [x] Re-run sections 3–5 with **Longhorn** as the StorageClass — done 2026-11-28 on EC2, including a powered-off node. The data premise held; the recovery premise did not, see Where this bit us
+- [ ] Pick and test a way to recover from node loss without a human: Longhorn's `node-down-pod-deletion-policy`, or the `out-of-service` taint. Until then the S3 endpoint's recovery time is "however long until someone force-deletes `garage-0`, plus six minutes" 📅 2026-12-15
 - [ ] Decide the retention story now that lifecycle is `Expiration`-only, before Airflow logs and WAL archives accumulate
 
 ## Related

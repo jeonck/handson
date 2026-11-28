@@ -6,8 +6,10 @@ tags: [on-prem, storage, object-storage, s3]
 stack: [kubernetes, minio, helm, longhorn, ingress-nginx, cert-manager, metallb, mc]
 summary: Stand up an S3 endpoint on the 3-machine cluster. Two schedulable nodes cannot give MinIO an erasure-coding topology that keeps accepting writes when a node dies — no drive count fixes that — so run it standalone on Longhorn and let one layer own the redundancy instead of paying twice for it. The AGPL line is archived and carries advisories whose only fix ships in a non-AGPL build.
 source: handson
-env: Kubernetes 1.31.14 (kubeadm) · Calico 3.28.2 · Longhorn 1.7.2 · MinIO chart 5.4.0 (appVersion RELEASE.2024-12-18T13-15-44Z, pinned forward to RELEASE.2025-10-15T17-29-55Z) · ingress-nginx chart 4.11.3 · cert-manager 1.16.2 · MetalLB 0.14.8 · Helm 3 — targets the 3-machine on-prem cluster with 2 schedulable nodes
-verified:
+env: Kubernetes 1.31.14 (kubeadm) · Calico 3.28.2 · Longhorn 1.7.2 · MinIO chart 5.4.0 (appVersion RELEASE.2024-12-18T13-15-44Z, pinned forward to RELEASE.2025-10-15T17-29-55Z) · ingress-nginx chart 4.11.3 · cert-manager 1.16.2 · MetalLB 0.14.8 · Helm 3 — targets the 3-machine on-prem cluster with 2 schedulable nodes; §4.1–§4.4 run 2026-11-28 on 3× AWS EC2 t3.medium (kubeadm 1.31.14, Longhorn 1.7.2, Helm 3.22), stopping at the image pull
+verified: 2026-11-28
+verifiability: partial
+verifiability-note: Ran through §4.4 on EC2 and stopped there — no public registry serves minio/minio any more, so the pod never started. Everything from §5 on is unrun.
 duration: 60–90 min
 risk: medium
 ---
@@ -22,11 +24,12 @@ risk: medium
 > what you come back to if AIStor is ever bought: that path was rejected on cost, not on capability,
 > so most of what follows would apply again unchanged.
 >
-> ⚠️ **Nothing in this document has been run.** It was assembled on 2026-08-16 from MinIO's own
-> documentation, the archived `minio/minio` and `minio/operator` repositories, and MinIO's published
-> security advisories. Every version, minimum, and default below is quoted from a source with a URL;
-> no command output is reproduced, because none was observed. `verified` is empty and stays empty
-> until someone runs it.
+> ⚠️ **Run 2026-11-28 up to §4.4, where it cannot continue.** On three EC2 instances, §4.1–§4.3
+> matched the chart exactly, and §4.4's install never produced a running pod: **the MinIO image can
+> no longer be pulled from anywhere public** — not the tag §4.3 pins, and not the chart's own default.
+> See [Where this bit us](#where-this-bit-us). Everything from §5 on was assembled on 2026-08-16 from
+> MinIO's documentation, the archived repositories and the security advisories, and has still never
+> run.
 >
 > Versions checked on 2026-08-16: MinIO Helm chart **5.4.0**, appVersion `RELEASE.2024-12-18T13-15-44Z`,
 > published 2025-01-02, the highest entry in <https://charts.min.io/index.yaml>. Last AGPL server
@@ -320,8 +323,12 @@ The chart reads two keys from `existingSecret`. Confirm the key names the versio
 expects rather than trusting the two above — the chart is unmaintained and this is cheap:
 
 ```bash
-helm show values minio/minio --version 5.4.0 | grep -n -A6 'existingSecret'
+helm show values minio/minio --version 5.4.0 | grep -n -B12 '^existingSecret:'
 ```
+
+`-B`, not `-A`: in chart 5.4.0 the comment table naming `rootUser` and `rootPassword` sits *above*
+`existingSecret:`, and the lines after it are `certsPath` and `configPathmc`. On 2026-11-28 the two
+names above were the ones the chart's `deployment.yaml` reads (`key: rootUser`, `key: rootPassword`).
 
 ### 4.3 Values
 
@@ -332,7 +339,7 @@ image:
   # RELEASE.2024-12-18T13-15-44Z, which predates the fix for CVE-2025-62506
   # (GHSA-jjjj-jwhf-8rgr) in the exact service-account scoping used in section 6.
   # This is the last AGPL release; see section 0 for what it does not fix.
-  tag: RELEASE.2025-10-15T17-29-55Z
+  tag: RELEASE.2025-10-15T17-29-55Z   # not pullable as of 2026-11-28 — see Where this bit us
 
 mode: standalone            # section 3 — Longhorn owns the redundancy
 
@@ -742,8 +749,11 @@ convenience copy and the words "off-cluster copy" must appear next to it in the 
 
 Each of these fails on a specific realistic fault. Known false passes are named next to the check.
 
-- [ ] `helm template` output — rendered *before* install — contains no plaintext root credential and
+- [x] `helm template` output — rendered *before* install — contains no plaintext root credential and
       no `console123`. Grepping the live cluster instead is too late.
+      Watched both ways 2026-11-28: with the values in §4.3, 0 hits for `console123`, the root password
+      or its base64; with `users: []` removed, the render gains a `Job` whose script runs
+      `echo console123 >> $MINIO_ACCESSKEY_SECRETKEY_TMP`
 - [ ] `kubectl -n minio get pods` shows `1/1`, not merely `Running`. MinIO reports an unready drive
       through the probe; `Running` passes while the drive is unusable.
 - [ ] `kubectl -n minio get pod -o jsonpath='{..image}'` shows `RELEASE.2025-10-15T17-29-55Z`.
@@ -786,6 +796,48 @@ Not on this list, deliberately: anything checking that the MinIO process is up. 
 covered by `1/1`, and a second liveness-shaped check would only add a step that cannot fail.
 
 ---
+
+## Where this bit us
+
+From the 2026-11-28 run, which stopped at §4.4.
+
+**The image is gone.** `helm install … --wait --timeout 10m` ended `Error: INSTALLATION FAILED:
+context deadline exceeded` — nothing about images. The pod's events had it:
+
+```text
+Failed to pull image "quay.io/minio/minio:RELEASE.2025-10-15T17-29-55Z": … unexpected status from HEAD request to https://quay.io/v2/minio/minio/manifests/RELEASE.2025-10-15T17-29-55Z: 401 UNAUTHORIZED
+```
+
+Every other source was checked the same day:
+
+| Source | Result |
+|---|---|
+| `quay.io/minio/minio:RELEASE.2025-10-15T17-29-55Z` (§4.3's pin) | `401 UNAUTHORIZED` |
+| `quay.io/minio/minio:RELEASE.2024-12-18T13-15-44Z` (the chart's default) | `401 UNAUTHORIZED` |
+| `docker.io/minio/minio`, either tag | `pull access denied, repository does not exist or may require authorization` |
+| `dl.min.io/server/minio/release/linux-amd64/archive/minio.RELEASE.2025-10-15T17-29-55Z` | HTTP `410 Gone` |
+| GitHub release `RELEASE.2025-10-15T17-29-55Z` | the tag exists; the release has no assets; the repository is archived |
+
+Upstream's own `Dockerfile.release` at that tag downloads the binary from `dl.min.io`, so rebuilding
+their image fails too. What remains is compiling the tagged source yourself and loading the result
+into every node's containerd, or into a registry the cluster trusts. That was **not** done here:
+running a self-built binary of an archived project is a supply-chain decision of exactly the kind §0
+says should not be made implicitly by whoever runs the install. It is now the only way to run this
+document, and it belongs in the §0 decision.
+
+**§4.2's key-name check printed the wrong lines.** `grep -A6 'existingSecret'` lands on line 106 of
+the chart's values, and the six lines after it are `certsPath` and `configPathmc`. The `rootUser` /
+`rootPassword` table is above it. The names the document gives were right; the command meant to
+confirm them could not. Fixed to `-B12`.
+
+**The Longhorn underneath made the volume `degraded`.** The PVC was `Bound` and the volume `attached`,
+with three replicas, one unschedulable — the `longhorn` StorageClass ignored
+[[longhorn-storage-onprem]]'s `defaultReplicaCount=2`. The checklist's `healthy` item would have
+caught it, which is the item's job. That document is corrected.
+
+What went right: every §4.1 claim about chart 5.4.0's defaults matched what `helm show values`
+printed — `tag`, `mode: distributed`, `replicas: 16`, `size: 500Gi`, `memory: 16Gi`, and the
+`console` / `console123` / `consoleAdmin` entry under `users`.
 
 ## Rollback
 
@@ -845,7 +897,8 @@ The Longhorn volume should disappear a few seconds later — the `longhorn` clas
 - [ ] Settle the §0 question and record the decision: frozen AGPL build with §5.4 mitigations, AIStor
       Free under its standalone-only licence, a maintained fork, or a different object store. It is a
       licensing and risk decision, not a technical one, and it should not be made implicitly by
-      whoever runs the install 📅 2026-09-15
+      whoever runs the install. Since 2026-11-28 the frozen AGPL build also means building the image
+      yourself — see Where this bit us 📅 2026-09-15
 - [ ] Re-read <https://github.com/minio/minio/security/advisories> before the S3 endpoint is reachable
       from anything wider than the LAN, and again each quarter — the advisory list keeps growing
       against a build that no longer receives fixes 📅 2026-09-01
