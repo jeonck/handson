@@ -48,7 +48,7 @@ export async function gitTouchDates(root) {
 }
 
 const days = (a, b) => Math.abs((Date.parse(a) - Date.parse(b)) / 86400000);
-const hasHeading = (body, re) => new RegExp(`^#{2,}\\s.*${re}`, "im").test(body);
+const hasHeading = (body, re) => new RegExp(`^#{2,}\\s.*(?:${re})`, "im").test(body);
 
 export function check(notes, { today, touchDates, baseline }) {
   const errors = [];
