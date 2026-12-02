@@ -8,6 +8,9 @@ summary: The Ingress API is feature-frozen and Gateway API is the successor. Sta
 source: daily-topic
 ---
 
+See [[ingress-nginx-to-gateway-api-migration]] — the migration runbook this lab's CRD-channel and
+`allowedRoutes.from: All` traps feed into, synthesized but not yet run.
+
 ## Why this topic
 
 Kubernetes' `networking.k8s.io/v1 Ingress` is **feature-frozen**. New capability does not land there; SIG-Network has been building Gateway API as the successor. Gateway API ships as its own CRDs and releases independently of Kubernetes core.
@@ -170,3 +173,4 @@ kind delete cluster --name gw
 
 [[argocd-helm-ha-install]] — the first thing exposed through an ingress here. Re-check the gRPC path when moving it to a gateway.
 [[topics]] — why this topic was selected.
+[[ingress-nginx-to-gateway-api-migration]] — the consolidated migration runbook this lab's traps and follow-ups feed into.

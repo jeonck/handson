@@ -24,6 +24,10 @@ risk: medium
 > [Where this bit us](#where-this-bit-us-lessons-from-the-run), each with what was run, what happened,
 > and what Part 1 now does about it. Read Part 1 to build; read the lessons before you change it.
 
+See [[ingress-nginx-to-gateway-api-migration]] — the consolidated migration runbook this document's
+`URLRewrite`, CRD-ownership, and same-node-NodePort false-pass lessons (§6–8, lesson C) feed into,
+synthesized but not yet run.
+
 [[onprem-3node-kubeadm-ubuntu]] builds this same cluster by hand. This builds it with one
 `ansible-playbook`, then puts Envoy Gateway in front of two backends.
 
@@ -656,3 +660,6 @@ different CNI modes; only lesson B is what kubespray gives you.
 kind, with the chart installing the CRDs itself.
 [[the-layer-under-the-three-node-lab]] — why these three nodes are EC2 rather than hardware, and
 what that leaves unproven.
+[[ingress-nginx-to-gateway-api-migration]] — the consolidated runbook this document's Gateway API
+findings feed into, alongside [[2026-08-07-gateway-api]] and
+[[2026-11-19-ingress-nginx-retirement-gateway-api-migration]].

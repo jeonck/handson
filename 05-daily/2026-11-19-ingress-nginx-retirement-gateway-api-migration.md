@@ -10,6 +10,9 @@ env: kind v0.33.0, node image kindest/node:v1.37.0 · Envoy Gateway v1.10.0 (Hel
 verified: 2026-11-19
 ---
 
+See [[ingress-nginx-to-gateway-api-migration]] — the consolidated migration runbook this lab's
+status-check and body-size findings feed into, synthesized but not yet run.
+
 ## Why this topic
 
 [[ingress-nginx-onprem]] — this repository's own install guide for ingress-nginx — already carries a banner: *"The ingress-nginx maintainers have announced an end to maintenance... see the project repository for where that stands today."* Written 2026-08-07, that banner is now four months stale and understates the situation: "announced" reads like it might still be pending.
@@ -204,4 +207,5 @@ The cutoff sits at exactly 1 MiB — the same number as nginx's default, by coin
 [[2026-08-07-gateway-api]] — the first Gateway API lab in this repository, using NGINX Gateway Fabric instead of Envoy Gateway; its two follow-ups are what this lab acts on.
 [[metallb-l2-onprem]] — supplies the real `LoadBalancer` address that would make `PROGRAMMED` actually fill in outside kind.
 [[argocd-helm-ha-install]] — the gRPC backend named in Traps, and in [[ingress-nginx-onprem]]'s own trap list before it.
+[[ingress-nginx-to-gateway-api-migration]] — the consolidated runbook this lab's findings feed into, alongside [[2026-08-07-gateway-api]] and [[onprem-k8s-kubespray-envoy-gateway]].
 [[topics]] — why this topic was selected.
