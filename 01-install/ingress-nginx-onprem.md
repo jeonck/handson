@@ -24,6 +24,9 @@ risk: medium
 > behaviour in section 4 is timing-sensitive and may look different on machines that take longer to
 > be declared dead.
 
+See [[ingress-nginx-to-gateway-api-migration]] — the migration path off this controller, synthesized
+from this document and two Gateway API labs, but not yet run in that order.
+
 With [[metallb-l2-onprem]] in place, every `type: LoadBalancer` service takes an address from a pool that has maybe ten of them. Ten services and you are out, and each one needs its own DNS record and its own certificate. An ingress controller collapses that: **one address, one certificate story, host and path routing behind it.**
 
 Assumes the cluster from [[onprem-3node-kubeadm-ubuntu]] with MetalLB working.
@@ -390,7 +393,7 @@ These come from the ingress-nginx and MetalLB documentation, and were not hit on
 - [ ] Create the wildcard DNS record so hostnames work for everyone, not just workstations with an edited hosts file
 - [ ] Move Argo CD from its own LoadBalancer address to a host behind this controller, gRPC path included
 - [ ] Decide whether the controller should be a DaemonSet on a three-node cluster
-- [ ] Read the ingress-nginx maintenance status and decide whether new services should target Gateway API instead
+- [x] Read the ingress-nginx maintenance status and decide whether new services should target Gateway API instead — confirmed archived 2026-11-19 ([[2026-11-19-ingress-nginx-retirement-gateway-api-migration]]); the migration procedure is [[ingress-nginx-to-gateway-api-migration]], not yet run
 
 ## Related
 
@@ -401,3 +404,4 @@ These come from the ingress-nginx and MetalLB documentation, and were not hit on
 [[2026-08-07-gateway-api]] — where this layer is heading, and worth reading before standardising on ingress-nginx.
 [[pod-crashloopbackoff]] — if the controller pods will not start.
 [[metallb-pin-loadbalancer-ip]] — the same `metallb.io/loadBalancerIPs` annotation as step 1, generalized to any LoadBalancer service. Unverified; this document is the closest confirmation it has.
+[[ingress-nginx-to-gateway-api-migration]] — the runbook for moving a route off this controller, synthesized from this document and two Gateway API labs.

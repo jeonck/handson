@@ -21,6 +21,9 @@ risk: medium
 > [Where this bit us](#where-this-bit-us). The harness is at
 > `terraform-aws-lab/lab20-onprem-k8s-verify` with `attach_data_volumes = true`.
 
+See [[onprem-worker-drain-stateful-workloads]] — the node-maintenance runbook asked for in
+Follow-ups below, drafted but not yet run.
+
 A cluster with no StorageClass answers every PVC with `Pending`. On a cloud provider a CSI driver comes with the platform; on your own hardware the disks are already in the machines and nothing is presenting them to Kubernetes. Longhorn does that — it takes local disk space on each node, replicates a volume across nodes, and exposes it over iSCSI to whichever node the pod lands on.
 
 Assumes the cluster from [[onprem-3node-kubeadm-ubuntu]] — three nodes, Calico, one flat LAN.
@@ -218,6 +221,7 @@ helm install longhorn longhorn/longhorn \
   --version 1.7.2 \
   --set defaultSettings.defaultDataPath=/var/lib/longhorn \
   --set defaultSettings.defaultReplicaCount=2 \
+  --set persistence.defaultClassReplicaCount=2 \
   --set defaultSettings.storageOverProvisioningPercentage=100 \
   --set defaultSettings.storageMinimalAvailablePercentage=25 \
   --wait --timeout 10m
@@ -227,6 +231,12 @@ Why these settings rather than the defaults:
 
 - `storageOverProvisioningPercentage=100` — the chart default allows provisioning beyond physical capacity, which is fine until every volume fills at once and every node runs out of disk together. On three nodes, do not oversubscribe.
 - `storageMinimalAvailablePercentage=25` — stops Longhorn scheduling replicas onto a nearly full disk. The default is lower; a full `/var/lib/longhorn` takes kubelet with it.
+- `persistence.defaultClassReplicaCount=2` — **this is the one that governs your PVCs.** It sets
+  `numberOfReplicas` on the `longhorn` StorageClass the chart creates. The chart's own values help
+  says `defaultReplicaCount` is for *"volumes created using the Longhorn UI. For Kubernetes
+  configuration, modify the `numberOfReplicas` field in the StorageClass"* — and the chart default for
+  the StorageClass is 3. Set only `defaultReplicaCount` and every PVC is created with three replicas.
+  See [Where this bit us](#where-this-bit-us).
 - `defaultReplicaCount=2` — explicit, so it does not silently change when the chart default does, and
   set to the number of *schedulable* nodes rather than the number of machines. See the capacity
   section; asking for 3 here on a cluster with a tainted control plane gives you volumes that are
@@ -448,7 +458,9 @@ The volume should disappear — the default reclaim policy is `Delete`. If it li
 - [ ] `environment_check.sh` passes — and the node count it reports matches your schedulable nodes
 - [ ] `kubectl -n longhorn-system get pods` — all `Running`, one `longhorn-manager` per schedulable node
 - [ ] `kubectl -n longhorn-system get nodes.longhorn.io` — every node listed is `Ready` and schedulable
-- [ ] `defaultReplicaCount` ≤ the number of untainted nodes
+- [ ] `kubectl get sc longhorn -o jsonpath='{.parameters.numberOfReplicas}'` ≤ the number of untainted
+      nodes. **False pass:** checking the `default-replica-count` *setting* instead — it read `2` on
+      2026-11-28 while the StorageClass said `3` and every PVC was `degraded`
 - [ ] `kubectl get storageclass` shows `longhorn (default)`, and only one default
 - [ ] `findmnt /var/lib/longhorn` shows the dedicated disk, not the root filesystem
 - [ ] A PVC reaches `Bound` without an explicit `storageClassName`
@@ -514,6 +526,28 @@ not the rare case the wording implies. Step 1.2 now stops the socket first.
 patch returns `patched (no change)`. Harmless, but the section was written as though PVCs would stay
 `Pending` without it, which sends anyone debugging a genuinely `Pending` PVC down the wrong path.
 
+**2026-11-28: the replica fix above did not fix PVCs.** Re-run while verifying
+[[garage-object-storage-onprem]] and [[minio-object-storage-onprem]] with step 2's command exactly as
+it then stood. The setting read `default-replica-count = 2`; the StorageClass read
+`"numberOfReplicas":"3"`; the first PVC came up with replicas on `k8s-w1`, `k8s-w2`, and a third
+`stopped` with no node — `degraded`, the same failure the entry above says was fixed. The setting the
+08-08 fix changed only applies to volumes made in the UI. Adding
+`--set persistence.defaultClassReplicaCount=2` on a `helm upgrade` recreated the StorageClass with
+`2`, and the next PVC came up `2` replicas, `healthy`. Existing volumes keep the count they were
+created with. Step 2 and the checklist now set and check the StorageClass, not the setting.
+
+**2026-11-28: skipping step 1.2 does not fail when you skip it.** That run prepared the nodes without
+step 1.2. Every volume for hours attached and mounted normally. Then, after the cluster was rebuilt
+for [[longhorn-backup-target-onprem]], a restored volume on `k8s-w1` would not mount:
+`MountDevice failed … already mounted or mount point busy`, `dmesg` repeating
+`/dev/longhorn/<VOLUME>: Can't open blockdev`, and `lsblk` showing the iSCSI disk under a
+`mpatha` map. The volume's WWID (`360000000000000000e00000000010001`) was already in
+`/etc/multipath/wwids`, and with `find_multipaths "on"` multipathd claims any listed WWID on sight.
+The other worker, with an empty `wwids` file, was unaffected. Blacklisting `devnode "^sd[a-z0-9]+"` in
+`/etc/multipath.conf`, `multipath -f mpatha`, `multipath -W` and restarting multipathd cleared it,
+and the same pod then mounted the volume. Do step 1.2 before the first volume, not after the first
+failure.
+
 Two smaller things: Helm is a prerequisite that nothing installed, and `environment_check.sh` quietly
 reports on schedulable nodes only.
 
@@ -549,11 +583,12 @@ See [[k8s-node-drain-replace]] before draining a node that holds replicas.
 - [ ] Configure a backup target — Longhorn snapshots live on the same disks as the data, so they are not a backup. S3 or an NFS share off the cluster. Procedure drafted in [[longhorn-backup-target-onprem]], not yet run
 - [ ] Put basic auth or an ingress with real authentication in front of the UI before anyone else needs it
 - [ ] Decide the replica count per workload rather than globally — a rebuildable cache does not need three copies
-- [ ] Write a runbook for planned node maintenance with replicas in play, since draining is no longer a pure Kubernetes operation
+- [x] Write a runbook for planned node maintenance with replicas in play — drafted as [[onprem-worker-drain-stateful-workloads]] 2026-10-02, unverified until someone runs it
 
 ## Related
 
 [[onprem-3node-kubeadm-ubuntu]] — the cluster this runs on. This document answers the storage follow-up left open there.
 [[metallb-l2-onprem]] — needed if the UI or any storage-backed service should hold a LAN address.
 [[k8s-node-drain-replace]] — draining a node now moves storage replicas, not just pods. Read this first.
+[[onprem-worker-drain-stateful-workloads]] — the runbook this document's Follow-ups asked for, drafted but not yet run.
 [[pod-crashloopbackoff]] — a PVC stuck at `Pending` shows up there as a pod that never leaves `ContainerCreating`.
