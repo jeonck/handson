@@ -7,16 +7,18 @@ stack: [grafana, grafana-assistant, grafana-cloud, prometheus, loki]
 summary: Deterministic traffic from a local Prometheus + Loki lab is pushed to a Grafana Cloud stack, so every number Grafana Assistant should find (10% 5xx, 33.3% on /checkout, 90% under 0.5 s) is known in advance; on one real run all seven prompts met their pass conditions, with one place where its own sentence disagreed with its own panel.
 source: handson
 env: macOS (Darwin 25.6.0, arm64) · Prometheus 3.14.0 · Loki (Homebrew build, reports no version) · Python 3.13.0 · Grafana Cloud trial stack with Grafana Assistant (the UI shows no Assistant version)
-verified: 2026-12-15
+verified: 2026-12-18
 verifiability: partial
-verifiability-note: One run on a Cloud trial stack; the Assistant is non-deterministic so each pass is a single sample. Self-managed Assistant, Free-plan hard limits and saving the built dashboard were not exercised.
+verifiability-note: Local lab and ground-truth queries re-run 2026-12-18; the Cloud push and every Assistant result come from one run on 2026-12-15 (the token was deleted, so they were not repeated), and the Assistant is non-deterministic, so each pass is a single sample. Self-managed Assistant, Free-plan limits and saving the built dashboard were not exercised.
 duration: 60–90 min
 risk: low
 ---
 
-> **Verified 2026-12-15.** Every command and number below was run; the Assistant results in
-> [Part 5](#part-5--what-grafana-assistant-did) are what came back on screen. They are **one sample** of a
-> non-deterministic system: they show the procedure works and where to look, not how often the Assistant is right.
+> **Verified in two parts.** The local lab, the ground-truth queries and the wrong-query table ran on **2026-12-15
+> and again on 2026-12-18** with the same results. Pushing to a Grafana Cloud stack and grading the Assistant
+> ([Part 5](#part-5--what-grafana-assistant-did)) ran **once, on 2026-12-15**; the write-only token was deleted
+> afterwards, so those parts were not repeated. The Assistant results are one sample of a non-deterministic
+> system: they show the procedure works and where to look, not how often the Assistant is right.
 
 Grafana Assistant is Grafana Cloud's built-in AI agent: you ask about telemetry in natural language and it
 writes PromQL/LogQL, answers, and builds dashboards. The risk with a tool like that is a plausible-looking
@@ -263,7 +265,7 @@ echo "L3 lines per route (expect /orders 70%, /checkout 30% of the total)"; loki
 ./truth.sh
 ```
 
-Output from the final run:
+Output from the 2026-12-18 run (the 2026-12-15 run differed only in the totals: P3 `19.8131`, L1 `118`, L3 `354` / `826`):
 
 ```
 P1 5xx share of all requests (expect 0.1)
@@ -271,19 +273,19 @@ P1 5xx share of all requests (expect 0.1)
 P2 5xx share per route (expect /checkout 0.3333)
 ({'route': '/checkout'}, 0.3333)
 P3 requests per second (expect ~20)
-('{}', 19.8131)
+('{}', 19.8203)
 P4 share served within 0.5s (expect 0.9)
 ('{}', 0.9)
 L1 error lines in 1m (expect ~120 = 2/s)
-('{}', 118.0)
+('{}', 119.0)
 L2 error share of all lines (expect 0.1)
 ('{}', 0.1)
 L3 lines per route (expect /orders 70%, /checkout 30% of the total)
-({'route': '/checkout'}, 354.0)
-({'route': '/orders'}, 826.0)
+({'route': '/checkout'}, 357.0)
+({'route': '/orders'}, 833.0)
 ```
 
-Two outputs look slightly off and are not: P3 is `19.8131`, not `20`, and L1 is `118`, not `120`. The app's
+Two outputs look slightly off and are not: P3 is `19.8203`, not `20`, and L1 is `119`, not `120`. The app's
 `sleep(0.5)` runs after the work, so the tick is a touch slower than 0.5 s, and `rate()` and `count_over_time`
 extrapolate to window edges. Expect roughly ±3% on totals. The **ratios** (P1, P2, P4, L2) are exact because
 numerator and denominator come from the same samples. Grade ratios exactly and totals within 5%.
@@ -295,7 +297,7 @@ the right one in this lab (run against the local backends before the Assistant w
 
 | Question | Plausible wrong query | Returned | Correct | Why it is wrong |
 |---|---|---|---|---|
-| 5xx share overall | `sum(rate(http_requests_total{status="500"}[1m]))` | `1.9634` | `0.1` | a rate answering "what share" |
+| 5xx share overall | `sum(rate(http_requests_total{status="500"}[1m]))` | `1.9818` | `0.1` | a rate answering "what share" (`1.9634` on 2026-12-15; it moves with the window) |
 | 5xx share overall | `avg(rate(http_requests_total{status=~"5.."}[1m]) / ignoring(status,method) group_left sum without(status,method)(rate(http_requests_total[1m])))` | `0.3333` | `0.1` | averages only the series that have 5xx, dropping the healthy 90% of traffic |
 | error log lines | `sum(count_over_time({app="shop-api"} \|= "error" [1m]))` | `[]` (empty) | `119` | the error is the label `level="error"`; the text says `payment gateway timeout` and never contains "error" |
 
@@ -348,7 +350,7 @@ interpolates linearly inside the `(1, 2.5]` bucket. Where the expected output lo
 
 - [ ] `grep -c 'push failed' ~/grafana-assistant-lab/logs/app.log` prints `0` **and** `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3100/ready` prints `200` — `/ready` alone is a false pass (WAL trap)
 - [ ] `./truth.sh` prints `0.1` for P1 and L2, `0.9` for P4, and `/checkout 0.3333` for P2
-- [ ] the wrong-query table reproduces: `1.9634`-ish, `0.3333`, and `[]`
+- [ ] the wrong-query table reproduces: `1.98`-ish, `0.3333`, and `[]`
 - [ ] on the stack, the newest `{app="shop-api"}` log entry is under ~10 s old (a growing lag means the batching trap below)
 - [ ] the stack's `http_requests_total{lab="handson-assistant"}` has a `500` series whose count is 1/10 of the total
 - [ ] A1–A7 each graded against the pass conditions by reading the generated query, not only the sentence
