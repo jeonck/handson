@@ -23,8 +23,13 @@ hljs.registerLanguage("hcl", hcl);
 import { check, gitTouchDates } from "./check.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const DIST = path.join(ROOT, "dist");
-const config = JSON.parse(await readFile(path.join(ROOT, "site.config.json"), "utf8"));
+// `node scripts/build.mjs aws` builds the vault under aws/ into dist/aws/ with this same code:
+// one framework, two sites. With no argument nothing changes. Document paths stay relative to
+// ROOT (so GitHub edit links and git history keep working); only where we read and write moves.
+const SITE = process.argv[2] || "";
+const VAULT = path.join(ROOT, SITE);
+const DIST = path.join(ROOT, "dist", SITE);
+const config = JSON.parse(await readFile(path.join(VAULT, "site.config.json"), "utf8"));
 const VAULT_DIRS = Object.keys(config.folders);
 const STALE_DAYS = config.staleDays || 120;
 const VERIFIABILITY = ["lab", "partial", "field"];
@@ -182,7 +187,7 @@ const slugify = (relPath) => relPath.replace(/\.md$/, "").replace(/[/\\]/g, "~")
 const notes = [];
 
 for (const dir of VAULT_DIRS) {
-  for (const file of await walk(path.join(ROOT, dir))) {
+  for (const file of await walk(path.join(VAULT, dir))) {
     const rel = path.relative(ROOT, file).split(path.sep).join("/");
     const raw = await readFile(file, "utf8");
     const { data, body } = parseFrontmatter(raw);
@@ -438,6 +443,8 @@ const count = (key) => {
 if (existsSync(DIST)) await rm(DIST, { recursive: true });
 await mkdir(path.join(DIST, "data", "notes"), { recursive: true });
 await cp(path.join(ROOT, "site"), DIST, { recursive: true });
+// The custom-domain file belongs to the root site only; inside a subpath it is a stray file.
+if (SITE) await rm(path.join(DIST, "CNAME"), { force: true });
 
 // Companion files live in <folder>/img/ (screenshots and figures) and
 // <folder>/nb/ (runnable notebooks) next to the documents that use them. The
@@ -445,7 +452,7 @@ await cp(path.join(ROOT, "site"), DIST, { recursive: true });
 // every such link 404s on the published site.
 for (const folder of VAULT_DIRS) {
   for (const kind of ["img", "nb"]) {
-    const src = path.join(ROOT, folder, kind);
+    const src = path.join(VAULT, folder, kind);
     if (existsSync(src)) await cp(src, path.join(DIST, folder, kind), { recursive: true });
   }
 }
@@ -460,6 +467,11 @@ const index = {
     branch: config.branch,
     site: config.site,
     folders: config.folders,
+    // Per-vault, optional: language toggle target, UI dictionary, and whether Capture is offered.
+    locale: config.locale,
+    alt: config.alt,
+    ui: config.ui,
+    capture: config.capture,
   },
   stats,
   tags: count("tags"),
@@ -543,8 +555,10 @@ if (missing.size) console.log(`  unresolved wikilinks: ${[...missing].join(", ")
 // Runs here rather than as a separate command on purpose: a check you have to remember to run
 // is the same thing as a rule written in prose, which is what this replaces. CLAUDE.md stated
 // these rules for weeks while a wrong `verified` date shipped across six documents.
+// A sub-site starts with no legacy documents, so it may carry its own (stricter) baseline.
+const ownBaseline = path.join(VAULT, "quality-baseline.json");
 const baseline = JSON.parse(
-  await readFile(path.join(ROOT, "scripts", "quality-baseline.json"), "utf8")
+  await readFile(SITE && existsSync(ownBaseline) ? ownBaseline : path.join(ROOT, "scripts", "quality-baseline.json"), "utf8")
 );
 const touchDates = await gitTouchDates(ROOT);
 const gateToday = new Date().toISOString().slice(0, 10);

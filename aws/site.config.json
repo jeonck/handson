@@ -1,0 +1,51 @@
+{
+  "title": "aws-handson",
+  "tagline": "AWS field experience, one rung at a time — predict, run, break it on purpose, record the gap",
+  "owner": "jeonck",
+  "repo": "handson",
+  "branch": "main",
+  "locale": "en-US",
+  "site": "https://handson.metacog.co.kr/aws/",
+  "staleDays": 120,
+  "folders": {
+    "00-inbox": {
+      "label": "Inbox",
+      "domain": "inbox",
+      "hint": "Field notes not yet sorted"
+    },
+    "01-install": {
+      "label": "Install",
+      "domain": "install",
+      "hint": "Follow it on an empty account and it stands up"
+    },
+    "02-runbook": {
+      "label": "Runbook",
+      "domain": "runbook",
+      "hint": "The order that makes repeated work come out the same"
+    },
+    "03-troubleshoot": {
+      "label": "Troubleshoot",
+      "domain": "troubleshoot",
+      "hint": "Branching from symptom down to cause"
+    },
+    "04-reference": {
+      "label": "Reference",
+      "domain": "reference",
+      "hint": "The ladder, comparisons, config rationale"
+    },
+    "06-archive": {
+      "label": "Archive",
+      "domain": "archive",
+      "hint": "Retired procedures — moved, never deleted"
+    }
+  },
+  "capture": false,
+  "alt": {
+    "label": "한국어",
+    "url": "ko/",
+    "slug": [
+      "aws~",
+      "aws~ko~"
+    ]
+  }
+}

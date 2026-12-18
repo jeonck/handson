@@ -1,0 +1,7 @@
+{
+  "_comment": "Ratchet limits for the aws/ site. It starts with no legacy documents, so the three procedure checks start at zero and may never rise. followupsPerDoc is a mean; lower it when the real number settles.",
+  "noCheck": 0,
+  "noRollback": 0,
+  "noBitUs": 0,
+  "followupsPerDoc": 5
+}

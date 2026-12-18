@@ -5,7 +5,7 @@
   "type": "module",
   "description": "DevOps hands-on experience repository — install guides, runbooks, and troubleshooting guides kept as markdown and published to GitHub Pages.",
   "scripts": {
-    "build": "node scripts/build.mjs",
+    "build": "node scripts/build.mjs && node scripts/build.mjs aws && node scripts/build.mjs aws/ko",
     "serve": "node scripts/build.mjs && npx --yes serve dist"
   },
   "dependencies": {

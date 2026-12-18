@@ -8,6 +8,11 @@ There is one goal — **record what you hit once so the next person can reproduc
 
 **Everything in this repository is written in English** — documents, frontmatter, templates, skill instructions, and the site. Field notes may arrive in any language; the document produced from them is English. The site is published for an English-reading audience.
 
+**One exception: `aws/ko/`.** The AWS site has a Korean edition, `aws/ko/`, reachable from a toggle in the page header. It is a
+**translation**, never a source: the English document in `aws/` is written and verified first, and the Korean file is its twin
+with the same filename. Frontmatter values that are facts (`verified`, `risk`, `stack`, `tags`) stay identical; the prose fields
+(`title`, `summary`, `verifiability-note`) are translated. Code blocks are copied byte for byte, never retyped.
+
 ## Folder convention
 
 | Folder | Purpose | When to use |
@@ -111,7 +116,27 @@ so at the point it appears.
 - **Present a command you never ran as verified.** If it came from official documentation, say so.
 - Invent a "common problem" you never actually hit.
 
+## The AWS site (`aws/`)
+
+AWS hands-on documents live in their own vault, `aws/`, with its own `site.config.json` and the same numbered
+folders (`aws/02-runbook/`, `aws/04-reference/`, ...). It is built by the same code into `dist/aws/` and published at
+<https://handson.metacog.co.kr/aws/>. Everything above — frontmatter, the three required sections, "every check must be
+able to fail" — applies unchanged.
+
+- **Where a document goes:** AWS content under `aws/`; everything else in the root folders. A document is in exactly one.
+- **Links:** `[[wikilinks]]` resolve only inside the same site. To point at the other site, use a normal markdown link
+  (the main site's notes are at `https://handson.metacog.co.kr/#/note/<folder>~<filename>`).
+- **Quality baseline:** `aws/quality-baseline.json` starts at zero for missing checklist, rollback and "where this bit
+  us" sections. It may only go down; the root site keeps its own, higher baseline for older documents.
+- **Korean edition:** every AWS document gets a twin at the same path under `aws/ko/`, built into `dist/aws/ko/`. The toggle
+  maps a document to its twin by filename; with no twin it lands on the other edition's document list, not a 404. The Korean
+  headings the gate recognises are `중단`/`롤백` (abort/rollback), `함정` (where this bit us) and `후속 조치` (follow-ups).
+  Screen text comes from the `ui` dictionary in `aws/ko/site.config.json`; a new screen string needs an entry there.
+- **No Capture button:** `"capture": false` hides it on both editions, because its GitHub issues feed the root vault.
+
 ## Build
 
-`node scripts/build.mjs` → static site in `dist/`. GitHub Actions runs it on every push.
-The site is <https://handson.metacog.co.kr>.
+`npm run build` → three builds in order: `node scripts/build.mjs` (root, into `dist/`), `node scripts/build.mjs aws`
+(into `dist/aws/`) and `node scripts/build.mjs aws/ko` (into `dist/aws/ko/`). The order matters, because each build clears
+its own output folder and the root and `aws` builds contain the ones after them. GitHub Actions runs it on every push.
+The sites are <https://handson.metacog.co.kr>, <https://handson.metacog.co.kr/aws/> and <https://handson.metacog.co.kr/aws/ko/>.

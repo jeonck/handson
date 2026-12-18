@@ -1,0 +1,256 @@
+{
+  "title": "aws-handson",
+  "tagline": "AWS 실전 경험을 한 단계씩 — 예측하고, 실행하고, 일부러 깨뜨려 보고, 차이를 기록한다",
+  "owner": "jeonck",
+  "repo": "handson",
+  "branch": "main",
+  "locale": "ko-KR",
+  "site": "https://handson.metacog.co.kr/aws/ko/",
+  "staleDays": 120,
+  "capture": false,
+  "alt": {
+    "label": "English",
+    "url": "../",
+    "slug": [
+      "aws~ko~",
+      "aws~"
+    ]
+  },
+  "folders": {
+    "00-inbox": {
+      "label": "수신함",
+      "domain": "inbox",
+      "hint": "정리 전의 현장 메모"
+    },
+    "01-install": {
+      "label": "설치",
+      "domain": "install",
+      "hint": "빈 계정에서 따라 하면 올라온다"
+    },
+    "02-runbook": {
+      "label": "런북",
+      "domain": "runbook",
+      "hint": "반복 작업이 같은 결과로 끝나는 순서"
+    },
+    "03-troubleshoot": {
+      "label": "트러블슈팅",
+      "domain": "troubleshoot",
+      "hint": "증상에서 원인까지 갈라지는 길"
+    },
+    "04-reference": {
+      "label": "레퍼런스",
+      "domain": "reference",
+      "hint": "사다리, 비교, 설정의 이유"
+    },
+    "06-archive": {
+      "label": "보관",
+      "domain": "archive",
+      "hint": "폐기된 절차 — 옮기되 지우지 않는다"
+    }
+  },
+  "ui": {
+    "exact": {
+      "Skip to content": "본문으로 건너뛰기",
+      "Dashboard": "대시보드",
+      "Docs": "문서",
+      "Stacks": "스택",
+      "Graph": "그래프",
+      "Follow-ups": "후속 조치",
+      "Repository": "저장소",
+      "Loading…": "불러오는 중…",
+      "Main sections": "주요 메뉴",
+      "Search (⌘K)": "검색 (⌘K)",
+      "Open search": "검색 열기",
+      "Toggle theme": "테마 전환",
+      "Search docs": "문서 검색",
+      "Search docs…  (title · stack · command · body)": "문서 검색…  (제목 · 스택 · 명령 · 본문)",
+      "Search within this list…": "이 목록에서 검색…",
+      "move": "이동",
+      "open": "열기",
+      "close": "닫기",
+      "What you hit once in the field stays as one": "현장에서 한 번 겪은 일은 하나의",
+      "— the repository is the site.": "파일로 남습니다 — 저장소가 곧 사이트입니다.",
+      "docs": "문서",
+      "commands recorded": "기록된 명령",
+      "lines you can actually run": "실제로 실행할 수 있는 줄",
+      "need re-verification": "재검증 필요",
+      "open follow-ups": "미결 후속 조치",
+      "stacks covered": "다룬 스택",
+      "Procedures to re-verify": "재검증할 절차",
+      "Categories": "분류",
+      "Writing rhythm": "작성 리듬",
+      "last 12 weeks": "최근 12주",
+      "less": "적음",
+      "more": "많음",
+      "Recent docs": "최근 문서",
+      "All": "전체",
+      "Verification gaps": "검증 공백",
+      "what stands between these and a full verification": "완전한 검증까지 남은 것",
+      "No open follow-ups.": "미결 후속 조치가 없습니다.",
+      "no due date": "기한 없음",
+      "unverified": "미검증",
+      "partly unproven": "부분 미검증",
+      "beyond the lab": "실험실 밖",
+      "low risk": "위험 낮음",
+      "medium risk": "위험 보통",
+      "high risk": "위험 높음",
+      "A procedure that is wrong is more dangerous than one that does not exist. Put the day you last ran it in": "틀린 절차는 없는 절차보다 위험합니다. 마지막으로 실행한 날을 다음 항목에 적어 두세요:",
+      "A": "",
+      "document ran, with a named part it could not exercise. One that is": "문서는 실행은 했지만, 실행하지 못한 부분이 이름과 함께 적혀 있습니다.",
+      "is not cleared by re-running the lab at all — re-reading it as \"just not done yet\" is how it stays undone.": "문서는 실험실을 다시 돌려도 해소되지 않습니다 — 이를 \"아직 안 한 것\"으로 읽으면 계속 안 된 채로 남습니다.",
+      "Never recorded as verified": "검증 기록 없음",
+      "Verified, with a named part that could not be exercised where it ran": "검증은 했지만, 실행한 환경에서 확인하지 못한 부분이 명시되어 있음",
+      "No lab settles this — it needs real hardware, real time, or a second cluster": "실험실로는 확정할 수 없음 — 실제 장비, 실제 경과 시간, 또는 두 번째 클러스터가 필요함",
+      "clear filters": "필터 해제",
+      "No docs match these filters.": "조건에 맞는 문서가 없습니다.",
+      "Collected from": "다음 형식의 줄을 후속 조치 제목 아래에서 수집합니다:",
+      "lines under a follow-up heading. Checking one off means editing the doc.": "완료 처리는 문서를 직접 고치는 것을 뜻합니다.",
+      "Overdue": "기한 초과",
+      "Within 7 days": "7일 이내",
+      "Later": "이후",
+      "No due date": "기한 없음",
+      "Tags": "태그",
+      "Docs that do not exist yet": "아직 없는 문서",
+      "linked to, but no file — the writing queue": "링크는 있지만 파일이 없음 — 작성 대기열",
+      "Unlinked docs are grey": "링크 없는 문서는 회색",
+      "← All docs": "← 전체 문서",
+      "Verified on": "검증 환경",
+      "Last verified": "마지막 검증",
+      "Takes about": "소요 시간",
+      "Risk": "위험도",
+      "Contents": "목차",
+      "Source": "소스",
+      "Edit on GitHub ↗": "GitHub에서 편집 ↗",
+      "History ↗": "이력 ↗",
+      "Nothing points here yet.": "이 문서를 가리키는 링크가 아직 없습니다.",
+      "This doc links nowhere.": "이 문서에서 나가는 링크가 없습니다.",
+      "This doc does not exist yet": "아직 없는 문서입니다"
+    },
+    "patterns": [
+      [
+        "^([\\d,]+) words$",
+        "$1단어"
+      ],
+      [
+        "^(\\d+) checklist items counted apart$",
+        "점검 항목 $1개는 따로 집계"
+      ],
+      [
+        "^of (\\d+) procedures · (\\d+) bounded by more than effort$",
+        "절차 $1건 중 · $2건은 노력만으로 해소되지 않음"
+      ],
+      [
+        "^(\\d+) tags$",
+        "태그 $1개"
+      ],
+      [
+        "^older than (\\d+) days$",
+        "$1일 넘게 지남"
+      ],
+      [
+        "^Every procedure has been verified within the last (\\d+) days\\.$",
+        "모든 절차가 최근 $1일 안에 검증되었습니다."
+      ],
+      [
+        "^All (\\d+)$",
+        "전체 $1"
+      ],
+      [
+        "^(\\d+) open$",
+        "미결 $1건"
+      ],
+      [
+        "^(\\d+) cmd$",
+        "명령 $1개"
+      ],
+      [
+        "^(\\d+) commands?$",
+        "명령 $1개"
+      ],
+      [
+        "^✓ verified today$",
+        "✓ 오늘 검증됨"
+      ],
+      [
+        "^✓ verified (\\d+) days? ago$",
+        "✓ $1일 전 검증됨"
+      ],
+      [
+        "^(\\d+)d ago$",
+        "$1일 전"
+      ],
+      [
+        "^Last verified (\\S+)$",
+        "마지막 검증 $1"
+      ],
+      [
+        "^(\\S+) · (\\d+) docs?$",
+        "$1 · 문서 $2건"
+      ],
+      [
+        "^Showing (\\d+) of (\\d+)$",
+        "$2건 중 $1건 표시"
+      ],
+      [
+        "^Showing (\\d+) ·$",
+        "$1건 표시 ·"
+      ],
+      [
+        "^(\\d+) · look again$",
+        "$1 · 다시 확인"
+      ],
+      [
+        "^(\\d+) · never got a date$",
+        "$1 · 날짜 없음"
+      ],
+      [
+        "^(📅 )?(\\S+) · (\\d+) days? overdue$",
+        "$1$2 · $3일 지남"
+      ],
+      [
+        "^(📅 )?(\\S+) · today$",
+        "$1$2 · 오늘"
+      ],
+      [
+        "^(📅 )?(\\S+) · in (\\d+) days?$",
+        "$1$2 · $3일 후"
+      ],
+      [
+        "^(\\d+) tools this repository has actually touched\\. Click one to filter\\.$",
+        "이 저장소가 실제로 다룬 도구 $1개. 클릭하면 필터링됩니다."
+      ],
+      [
+        "^(\\d+) · topic axis$",
+        "$1 · 주제 축"
+      ],
+      [
+        "^(\\d+) docs · (\\d+) links\\. Drag to move, wheel to zoom, click a node to open\\.$",
+        "문서 $1개 · 링크 $2개. 끌어서 이동, 휠로 확대·축소, 노드를 클릭하면 열립니다."
+      ],
+      [
+        "^written (\\S+)$",
+        "작성 $1"
+      ],
+      [
+        "^Backlinks (\\d+)$",
+        "백링크 $1"
+      ],
+      [
+        "^Outgoing (\\d+)$",
+        "나가는 링크 $1"
+      ],
+      [
+        "^Doc not found: (.+)$",
+        "문서를 찾을 수 없습니다: $1"
+      ],
+      [
+        "^Nothing matches \\\"(.*)\\\"\\.$",
+        "\"$1\"에 해당하는 문서가 없습니다."
+      ],
+      [
+        "^built (.+) UTC$",
+        "$1 UTC 빌드"
+      ]
+    ]
+  }
+}

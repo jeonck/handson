@@ -858,6 +858,67 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "Escape") { closePalette(); capture.hidden = true; }
 });
 
+/* ---------- translation layer ---------- */
+
+// A vault may carry a `ui` dictionary in its site.config.json (see aws/ko/): exact phrases plus regex
+// patterns for the strings that embed a number. It is applied to everything the app draws and to what it
+// draws later. The document body (.prose) is the author's text and is never touched. A vault with no
+// `ui` takes none of this path, so the root site behaves exactly as before.
+function initI18n(ui) {
+  const exact = new Map(Object.entries(ui.exact || {}));
+  const pats = (ui.patterns || []).map(([re, to]) => [new RegExp(re), to]);
+  const tr = (s) => {
+    const core = s.trim();
+    if (!core) return s;
+    let out = exact.get(core);
+    if (out === undefined) {
+      const p = pats.find(([re]) => re.test(core));
+      if (p) out = core.replace(p[0], p[1]);
+    }
+    return out === undefined ? s : s.replace(core, () => out);
+  };
+  const fix = (node) => {
+    if (node.nodeType === 3) {
+      if (node.parentElement && !node.parentElement.closest(".prose")) {
+        const t = tr(node.data);
+        if (t !== node.data) node.data = t;
+      }
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    for (const a of ["title", "placeholder", "aria-label"]) {
+      const v = node.getAttribute(a);
+      if (v) { const t = tr(v); if (t !== v) node.setAttribute(a, t); }
+    }
+    node.childNodes.forEach(fix);
+  };
+  new MutationObserver((ms) => {
+    for (const m of ms) m.type === "characterData" ? fix(m.target) : m.addedNodes.forEach(fix);
+  }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  fix(document.body);
+}
+
+// Language toggle: the other language is a sibling site (see `alt` in site.config.json). A document maps to
+// its twin by slug prefix; if the twin does not exist yet, land on the other site's doc list, not a 404.
+function initLangToggle(alt) {
+  const a = document.createElement("a");
+  a.className = "btn-ghost";
+  a.id = "lang-toggle";
+  a.textContent = alt.label;
+  a.href = alt.url;
+  a.addEventListener("click", async (e) => {
+    e.preventDefault();
+    const m = location.hash.match(/^#\/note\/([^?]+)/);
+    if (!m) { location.href = alt.url + location.hash; return; }
+    const slug = decodeURIComponent(m[1]);
+    const [from, to] = alt.slug;
+    const twin = slug.startsWith(from) ? to + slug.slice(from.length) : slug;
+    const ok = (await fetch(`${alt.url}data/notes/${encodeURIComponent(twin)}.json`, { method: "HEAD" }).catch(() => null))?.ok;
+    location.href = alt.url + (ok ? `#/note/${encodeURIComponent(twin)}` : "#/notes");
+  });
+  $(".topbar-actions").prepend(a);
+}
+
 /* ---------- boot ---------- */
 
 (async function boot() {
@@ -877,6 +938,11 @@ document.addEventListener("keydown", (e) => {
   $("#brand-tagline").textContent = DB.config.tagline;
   $("#repo-link").href = ghBase();
   $("#build-stamp").textContent = `built ${DB.generatedAt.slice(0, 16).replace("T", " ")} UTC`;
+  if (DB.config.locale) document.documentElement.lang = DB.config.locale;
+  $('meta[name="description"]').content = DB.config.tagline;
+  if (DB.config.capture === false) $("#capture-btn").style.display = "none"; // its issues feed the root vault
+  if (DB.config.alt) initLangToggle(DB.config.alt);
+  if (DB.config.ui) initI18n(DB.config.ui);
 
   window.addEventListener("hashchange", render);
   await render();

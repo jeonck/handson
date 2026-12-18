@@ -49,7 +49,7 @@ jobs:
       - run: npm ci
 
       - name: Build the site from the repository markdown
-        run: node scripts/build.mjs
+        run: npm run build
 
       # site/CNAME is copied into dist/ so the custom domain (handson.metacog.co.kr) survives.
       - name: Check the custom domain file

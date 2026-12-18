@@ -36,7 +36,7 @@ export async function gitTouchDates(root) {
     let current = null;
     for (const line of stdout.split("\n")) {
       if (/^\d{4}-\d\d-\d\d$/.test(line)) current = line;
-      else if (line.trim() && current && /^0\d-[^/]+\/.+\.md$/.test(line)) {
+      else if (line.trim() && current && /^(?:[^/]+\/)*0\d-[^/]+\/.+\.md$/.test(line)) {
         if (!dates.has(line)) dates.set(line, new Set());
         dates.get(line).add(current);
       }
@@ -79,8 +79,8 @@ export function check(notes, { today, touchDates, baseline }) {
 
     if (n.domain === "install" || n.domain === "runbook") {
       if (!/^- \[x\]/m.test(n.body)) counts.noCheck++;
-      if (!hasHeading(n.body, "rollback|abort")) counts.noRollback++;
-      if (!hasHeading(n.body, "bit us|where this")) counts.noBitUs++;
+      if (!hasHeading(n.body, "rollback|abort|롤백|중단")) counts.noRollback++;
+      if (!hasHeading(n.body, "bit us|where this|함정")) counts.noBitUs++;
     }
 
     if (!RESTATES_FOLLOWUPS.has(n.source)) {
