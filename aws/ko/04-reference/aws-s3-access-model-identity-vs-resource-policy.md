@@ -6,17 +6,15 @@ tags: [aws, s3, iam, access-control]
 stack: [aws, s3, iam]
 summary: AWS가 "허용"을 찾는 두 곳(신원의 정책과 리소스의 정책), 한 계정 안과 계정 사이에서 둘이 결합하는 방식, 그리고 둘 위에 놓인 S3 퍼블릭 액세스 차단의 위치를 위에서 아래로 설명하고, 실제 계정에서 실행한 실습으로 확인한다.
 source: handson
-env: AWS CLI 2.35.11 (macOS) · 단독 AWS 계정 1개, 홈 리전 us-east-1 · 테스트 버킷 1개와 IAM 사용자 1개(둘 다 실습 후 삭제)
+env: AWS CLI 2.35.11 (macOS) · 단독 AWS 계정 2개(A는 버킷 소유, B는 테스트 사용자 보유), 둘 다 Organizations에 속하지 않음, 홈 리전 us-east-1 · 테스트 버킷 1개와 IAM 사용자 2명, 모두 실습 후 삭제
 verified: 2026-12-18
-verifiability: partial
-verifiability-note: 실습은 단독 계정 한 곳에서 한 번 실행했다. 4, 5, 6, 9, 10번 행은 두 번째 AWS 계정이 필요해서 문서 기준으로만 남아 있다.
-duration: 읽는 데 20분, 실행 15분
+duration: 읽는 데 20분, 실행 25분
 risk: low
 ---
 
-> **상태.** "모델" 부분은 2026-12-18에 읽은 AWS 문서에서 가져왔다. 실습은 같은 날 실제 계정에서 실행했다. A와 B는 관찰한
-> 결과이고 출력을 아래에 붙였다. C(다른 AWS 계정)는 실행하지 못해서 4, 5, 6, 9, 10번 행은 여전히 문서 기준이다. 어느 행을
-> 직접 봤는지는 경우 표에 적어 두었다.
+> **상태.** "모델" 부분은 2026-12-18에 읽은 AWS 문서에서 가져왔다. 실습은 같은 날 실제 계정 두 곳에서 실행했고 출력을 아래에
+> 붙였다. A부(버킷 하나의 차단 장치), B부(같은 계정), C부(두 번째 계정)다. 경우 표의 모든 행을 적어도 한 번은 직접 봤다.
+> 실행은 한 번, 단독 계정 한 쌍이다. Organizations 안의 계정은 다루지 않았다.
 
 [[aws-account-level-guardrails]](1단계)의 바탕이 되는 개념이다. 계정 전체에 차단 장치를 켜기 전에, 그 장치가 무엇을 보는지
 알아야 한다. 가장 큰 개념에서 가장 작은 개념으로 내려가며, 각 단계는 바로 위 단계만 사용한다.
@@ -80,7 +78,7 @@ AWS는 모든 요청에 같은 질문을 한다. **이 주체(누가)가 이 동
 
 - 위치로 막지 않는다. 집 네트워크에서 로그인한 IAM 사용자는 영향을 받지 않는다.
 - 접근을 주지 않는다. 어디에도 허용이 없는 사용자는 여전히 거부된다.
-- 특정 계정을 지정한 허용은 막지 않는다. **단 한 가지 예외:** S3는 문장 하나라도 퍼블릭이면 그 정책을 퍼블릭으로
+- 특정 계정을 지정한 허용은 막지 않는다. **단 한 가지 예외**(C-R10에서 확인): S3는 문장 하나라도 퍼블릭이면 그 정책을 퍼블릭으로
   취급한다. 그래서 `Principal: "*"`와 특정 계정 지정이 한 정책에 섞여 있으면 정책 전체가 퍼블릭이고,
   `RestrictPublicBuckets`가 켜져 있으면 특정 계정 문장도 함께 작동하지 않는다.
 
@@ -93,13 +91,13 @@ AWS는 모든 요청에 같은 질문을 한다. **이 주체(누가)가 이 동
 | 1 | 같은 계정 사용자 | 허용 | 없음 | 무관 | **가능** | 확인함 (B2) |
 | 2 | 같은 계정 사용자 | 없음 | 그 사용자를 지정 | 무관 | **가능** | 확인함 (B3b) |
 | 3 | 같은 계정 사용자 | 없음 | 없음 | 무관 | **불가** | 확인함 (B1, B3a) |
-| 4 | 다른 계정 사용자 | 허용 | 없음 | 무관 | **불가** | 문서 기준 |
-| 5 | 다른 계정 사용자 | 없음 | 그 계정을 지정 | 무관 | **불가** | 문서 기준 |
-| 6 | 다른 계정 사용자 | 허용 | 그 계정을 지정 | 없음 | **가능** | 문서 기준 |
+| 4 | 다른 계정 사용자 | 허용 | 없음 | 무관 | **불가** | 확인함 (C-R4) |
+| 5 | 다른 계정 사용자 | 없음 | 그 계정을 지정 | 무관 | **불가** | 확인함 (C-R5) |
+| 6 | 다른 계정 사용자 | 허용 | 그 계정을 지정 | 없음 | **가능** | 확인함 (C-R6) |
 | 7 | 로그인하지 않은 누구나 | 해당 없음 | `Principal: "*"` 허용 | 없음 | **가능** | 확인함 (A4) |
 | 8 | 로그인하지 않은 누구나 | 해당 없음 | `Principal: "*"` 허용 | 있음 | **불가** | 확인함 (A6) |
-| 9 | 다른 계정 사용자 | 허용 | 그 계정만 지정 | 있음 | **가능** | 문서 기준. 같은 계정 버전은 확인함 (B3b) |
-| 10 | 다른 계정 사용자 | 허용 | 같은 정책에 그 계정 지정 **그리고** `"*"` | 있음 | **불가** | 문서 기준 |
+| 9 | 다른 계정 사용자 | 허용 | 그 계정만 지정 | 있음 | **가능** | 확인함 (C-R9). 같은 계정 버전도 확인함 (B3b) |
+| 10 | 다른 계정 사용자 | 허용 | 같은 정책에 그 계정 지정 **그리고** `"*"` | 있음 | **불가** | 확인함 (C-R10a~f) |
 
 7번과 8번은 정책이 같고 차단 장치만 다르다. 이 쌍이 BPA의 핵심이다. 10번은 9번에 숨은 함정이다.
 
@@ -130,13 +128,14 @@ AWS는 모든 요청에 같은 질문을 한다. **이 주체(누가)가 이 동
 4. **"`Principal: "*"` 허용인데 BPA가 '꺼짐'이라니 모순이다."** '꺼짐'은 허용이 아니라 *차단 장치*를 가리켰다. "차단 장치
    없음" 또는 "차단 장치 있음"으로 말하면 모순이 사라진다. "BPA 꺼짐"은 이중 부정이라 읽기 어렵다.
 5. **"계정을 지정한 허용은 BPA에서 항상 살아남는다."** 같은 정책에 퍼블릭 문장이 함께 있으면 아니다(10번 행). 이 페이지의
-   바탕이 된 학습에서 너무 단정적으로 말했다가 문서를 읽고 바로잡았다.
+   바탕이 된 학습에서 너무 단정적으로 말했다가 문서를 읽고 바로잡았고, 이후 C-R10에서 사실임을 확인했다.
 
 ## 실습
 
-A는 현재 자격 증명만 있으면 되고, 계정 설정이 아니라 테스트 버킷 하나만 건드린다. B는 루트가 아닌 신원이 필요하다. C는
-여기서 실행할 수 없다. 테스트 파일의 내용은 `hello` 한 단어다. A4와 A5에서 약 1분 동안 공개되었고 A6에서 닫았다. 실습 전에
-이 계정에는 버킷도 IAM 사용자도 없었고, 실습 후에도 없다.
+A는 현재 자격 증명만 있으면 되고, 계정 설정이 아니라 테스트 버킷 하나만 건드린다. B는 같은 계정 안의 루트가 아닌 신원이 필요하다. C는
+두 번째 계정이 필요하다. 계정 A가 버킷을 소유하고 계정 B가 테스트 사용자를 가진다. 테스트 파일의 내용은 `hello` 한 단어다. A4와
+A5에서 약 1분, C-R10e에서 몇 초 동안 공개되었다. 계정 A에는 실습 전에 버킷도 IAM 사용자도 없었고 실습 후에도 없다. 계정 B에는
+원래 있던 IAM 사용자 하나가 있었고 건드리지 않았다. 테스트 사용자는 삭제했다.
 
 ### A부 — 버킷 하나의 차단 장치 (루트 자격 증명으로 충분했다)
 
@@ -286,9 +285,151 @@ rm -f lab.env p.json hello.txt
 | 삭제 후 `head-bucket` | `404 Not Found` |
 | 실습 후 계정 | IAM 사용자 0명, 버킷 0개, 계정 전체 차단 장치 없음. 실습 전과 같다 |
 
-### C부 — 계정 사이 접근 (실행하지 못했다)
+### C부 — 계정 두 개 사이
 
-4, 5, 6, 9, 10번 행에는 두 번째 AWS 계정이 필요한데, 이 시리즈에는 없다. 계정이 생길 때까지 "문서 기준"으로 남는다.
+계정 B의 관리자 사용자(루트가 아님)가 권한 없고 액세스 키 하나인 테스트 사용자를 하나 더 만들었다. 계정 A의 버킷 정책은 B의
+**계정**(`arn:aws:iam::<B_ID>:root`)을 지정했다. 다른 계정의 신원을 들이는 일반적인 방법이다. 6번 행과 9번 행은 차단 장치만
+다르다. 10번 행은 `Principal: "*"`와 지정한 계정을 **한 정책에** 넣은 것이다.
+
+스크립트가 일부러 하는 두 가지가 있다. `AccessDenied`는 연속 세 번 나와야 인정한다(제거가 늦게 반영될 수 있기 때문이다).
+그리고 `EXIT` trap이 중간에 실패해도 모든 것을 지운다.
+
+```bash title="partc.sh"
+#!/usr/bin/env bash
+# Cross-account cases. Account A = default profile (owns the bucket). Account B = profile lab-b (admin, used only to create the test user).
+set -u
+export AWS_PAGER=""
+unset AWS_PROFILE AWS_DEFAULT_PROFILE
+A_ID=$(aws sts get-caller-identity --query Account --output text)
+B_ID=$(aws sts get-caller-identity --profile lab-b --query Account --output text)
+[ "$A_ID" != "$B_ID" ] || { echo "same account, stop"; exit 1; }
+BUCKET=handson-s3-xacct-$(date +%s)
+U=handson-lab-b-reader
+mask() { sed -e "s/$A_ID/<A_ID>/g" -e "s/$B_ID/<B_ID>/g"; }
+a() { aws "$@"; }
+b() { aws --profile lab-b "$@"; }
+
+cleanup() {
+  echo "--- cleanup"
+  a s3api delete-bucket-policy --bucket $BUCKET >/dev/null 2>&1
+  a s3api delete-object --bucket $BUCKET --key hello.txt >/dev/null 2>&1
+  a s3api delete-bucket --bucket $BUCKET >/dev/null 2>&1
+  for p in $(b iam list-user-policies --user-name $U --query 'PolicyNames[]' --output text 2>/dev/null); do b iam delete-user-policy --user-name $U --policy-name $p; done
+  for k in $(b iam list-access-keys --user-name $U --query 'AccessKeyMetadata[].AccessKeyId' --output text 2>/dev/null); do b iam delete-access-key --user-name $U --access-key-id $k; done
+  b iam delete-user --user-name $U >/dev/null 2>&1
+  rm -f lab-b.env p.json hello.txt
+  echo "A bucket gone: $(a s3api head-bucket --bucket $BUCKET 2>&1 | grep -o '404' | head -1)"
+  echo "B users left: $(b iam list-users --query 'Users[].UserName' --output text)"
+  echo "B user keys file removed: $([ -e lab-b.env ] && echo NO || echo yes)"
+}
+trap cleanup EXIT
+
+# what the B test user sees when reading A's object
+lab_get() { local out; out=$(env bash -c 'source lab-b.env; aws s3api get-object --bucket "'$BUCKET'" --key hello.txt /dev/null --query ContentLength --output text 2>&1'); case "$out" in [0-9]*) echo OK;; *) echo "$out" | grep -o 'AccessDenied\|NoSuchKey\|InvalidAccessKeyId\|SignatureDoesNotMatch' | head -1 | grep . || echo "UNPARSED: $(echo "$out" | tr -d '\n' | head -c 80)";; esac; }
+# OK: first time we see it. AccessDenied: must be seen 3 times in a row (a removal can lag).
+expect() { local want=$1 got n streak=0
+  for n in $(seq 1 10); do got=$(lab_get)
+    if [ "$got" = "$want" ]; then streak=$((streak+1)); [ "$want" = OK ] && { echo "OK (attempt $n)"; return 0; }; [ $streak -ge 3 ] && { echo "$want x3 (settled by attempt $n)"; return 0; }
+    else streak=0; fi; sleep 4; done; echo "WANTED $want, LAST $got after 10 attempts"; return 1; }
+guard() { a s3api put-public-access-block --bucket $BUCKET --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=$1,RestrictPublicBuckets=$2; }
+b_identity_allow() { b iam put-user-policy --user-name $U --policy-name lab-allow --policy-document "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::$BUCKET/*\"}]}"; }
+b_identity_none() { b iam delete-user-policy --user-name $U --policy-name lab-allow >/dev/null 2>&1; }
+named_stmt() { echo "{\"Sid\":\"NamedAccount\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::$B_ID:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::$BUCKET/*\"}"; }
+star_stmt() { echo "{\"Sid\":\"Everyone\",\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::$BUCKET/*\"}"; }
+put_policy() { a s3api put-bucket-policy --bucket $BUCKET --policy "{\"Version\":\"2012-10-17\",\"Statement\":[$1]}"; }
+
+echo "== setup"
+a s3api create-bucket --bucket $BUCKET --region us-east-1 >/dev/null && echo hello > hello.txt && a s3api put-object --bucket $BUCKET --key hello.txt --body hello.txt >/dev/null && echo "A: bucket + hello.txt created, guard=$(a s3api get-public-access-block --bucket $BUCKET --query 'PublicAccessBlockConfiguration.[BlockPublicAcls,IgnorePublicAcls,BlockPublicPolicy,RestrictPublicBuckets]' --output text | tr '\t' ',')"
+b iam create-user --user-name $U >/dev/null && echo "B: user created (no permissions)"
+umask 077
+b iam create-access-key --user-name $U --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text | awk '{print "export AWS_ACCESS_KEY_ID=" $1 "\nexport AWS_SECRET_ACCESS_KEY=" $2}' > lab-b.env
+echo "B: key stored, mode $(stat -f '%Lp' lab-b.env)"
+for i in 1 2 3 4 5 6; do r=$(env bash -c 'source lab-b.env; aws sts get-caller-identity --query Arn --output text 2>&1'); case "$r" in arn:*) echo "B user works: $(echo $r | mask)"; break;; *) sleep 4;; esac; done
+
+echo "== row 4: B identity allows, no bucket policy, guard all on"
+guard true true >/dev/null; b_identity_allow
+echo "R4   $(expect AccessDenied)"
+echo "== row 5: no B identity policy, bucket policy names B account, guard all on"
+b_identity_none; put_policy "$(named_stmt)" && echo "   (named-account policy saved with guard fully on)"
+echo "R5   $(expect AccessDenied)"
+echo "== row 9: B identity allows + bucket policy names B account, guard all on"
+b_identity_allow
+echo "R9   $(expect OK)"
+echo "== row 6: same, bucket guard removed"
+a s3api delete-public-access-block --bucket $BUCKET
+echo "R6   $(expect OK)"
+echo "== row 10: ONE policy with '*' AND the named account; BlockPublicPolicy off (so it can be saved), RestrictPublicBuckets on"
+guard false true >/dev/null
+put_policy "$(star_stmt),$(named_stmt)" && echo "   (mixed policy saved)"
+echo "R10a B user, mixed policy, RestrictPublicBuckets on:   $(expect AccessDenied)"
+echo "R10b account A's own root reads it (signed):           $(a s3api get-object --bucket $BUCKET --key hello.txt /dev/null --query ContentLength --output text 2>&1 | grep -o '^[0-9]*\|AccessDenied' | head -1)"
+echo "R10c anonymous GET:                                    $(curl -s -o /dev/null -w '%{http_code}' https://$BUCKET.s3.amazonaws.com/hello.txt)"
+echo "== control: same mixed policy, RestrictPublicBuckets off (bucket briefly public, 'hello' only)"
+guard false false >/dev/null
+echo "R10d B user, mixed policy, guard off:                  $(expect OK)"
+echo "R10e anonymous GET, guard off (control):               $(curl -s -o /dev/null -w '%{http_code}' https://$BUCKET.s3.amazonaws.com/hello.txt)"
+guard false true >/dev/null
+echo "== remove only the '*' statement, RestrictPublicBuckets back on"
+put_policy "$(named_stmt)" && echo "   (named-only policy saved)"
+echo "R10f B user, named-only policy, RestrictPublicBuckets on: $(expect OK)"
+```
+
+```bash
+bash partc.sh
+```
+
+2026-12-18 출력(계정 ID는 스크립트가 가림):
+
+```text
+== setup
+A: bucket + hello.txt created, guard=True,True,True,True
+B: user created (no permissions)
+B: key stored, mode 600
+B user works: arn:aws:iam::<B_ID>:user/handson-lab-b-reader
+== row 4: B identity allows, no bucket policy, guard all on
+R4   AccessDenied x3 (settled by attempt 3)
+== row 5: no B identity policy, bucket policy names B account, guard all on
+   (named-account policy saved with guard fully on)
+R5   AccessDenied x3 (settled by attempt 4)
+== row 9: B identity allows + bucket policy names B account, guard all on
+R9   OK (attempt 2)
+== row 6: same, bucket guard removed
+R6   OK (attempt 1)
+== row 10: ONE policy with '*' AND the named account; BlockPublicPolicy off (so it can be saved), RestrictPublicBuckets on
+   (mixed policy saved)
+R10a B user, mixed policy, RestrictPublicBuckets on:   AccessDenied x3 (settled by attempt 3)
+R10b account A's own root reads it (signed):           6
+R10c anonymous GET:                                    403
+== control: same mixed policy, RestrictPublicBuckets off (bucket briefly public, 'hello' only)
+R10d B user, mixed policy, guard off:                  OK (attempt 1)
+R10e anonymous GET, guard off (control):               200
+== remove only the '*' statement, RestrictPublicBuckets back on
+   (named-only policy saved)
+R10f B user, named-only policy, RestrictPublicBuckets on: OK (attempt 1)
+--- cleanup
+A bucket gone: 404
+B users left: metacogpe01
+B user keys file removed: yes
+```
+
+| 단계 | 관찰 | 행 |
+|---|---|---|
+| R4 B의 신원 정책 허용, 버킷 정책 없음, 차단 장치 있음 | `AccessDenied` x3 | 4 |
+| R5 B에 신원 정책 없음, 버킷 정책이 B 계정을 지정, 차단 장치 있음 | `AccessDenied` x3. 정책은 차단 장치를 전부 켠 채로도 저장됨 | 5 |
+| R9 신원 정책 허용 **그리고** 버킷 정책이 B 계정 지정, 차단 장치 있음 | `OK` | 9 |
+| R6 같은 조건, 버킷 차단 장치 제거 | `OK` | 6 |
+| R10a `"*"` **그리고** B 계정이 든 정책 하나, `RestrictPublicBuckets` 켬, B가 읽음 | `AccessDenied` x3 | 10 |
+| R10b 같은 순간 계정 A의 루트 | `6` 바이트 읽음 | 차단 장치는 버킷 소유자를 막지 않는다 |
+| R10c 같은 순간 익명 GET | `403` | 퍼블릭 부분이 무력화된다 |
+| R10d 같은 정책, 차단 장치 끔, B가 읽음 | `OK` | R10a의 원인은 정책이 아니라 차단 장치였다 |
+| R10e 같은 정책, 차단 장치 끔, 익명 GET | `200` | 대조군: 실제로 퍼블릭이었다 |
+| R10f `"*"` 문장만 제거, 차단 장치 켬, B가 읽음 | `OK` | 퍼블릭 문장을 빼면 B의 접근이 돌아온다 |
+
+R10d와 R10f가 있어야 R10a가 의미를 갖는다. 거부 하나만으로는 정책 오타일 수도 있고 반영 지연일 수도 있다. 같은 정책이
+차단 장치를 끄면 통하고, 퍼블릭 문장만 빼면 다시 통한다는 것이 원인을 차단 장치로 좁혀 준다.
+
+정리도 같은 출력에서 확인됐다. 버킷은 `404`, B에는 원래 사용자만 남았고, 비밀 파일은 지워졌다. B 테스트 키는 사용자와 함께
+사라졌고, 그 뒤에 따로 호출해 보지는 않았다.
 
 ## 검증 체크리스트
 
@@ -299,7 +440,8 @@ rm -f lab.env p.json hello.txt
 - [x] 신원 정책만, 또는 버킷 정책만으로도 같은 계정 사용자는 접근할 수 있고, 둘 다 없으면 접근할 수 없다 (B1~B3)
 - [x] 어느 쪽 정책이든 명시적 `Deny`는 다른 쪽의 `Allow`를 이긴다 (B4)
 - [x] 아무것도 남지 않았다. 키는 거부되고, 버킷은 `404`, 사용자 0명, 버킷 0개
-- [ ] 두 번째 계정에서 계정 사이 4, 5, 6, 9, 10번 행을 관찰한다
+- [x] 두 번째 계정에서 계정 사이 4, 5, 6, 9, 10번 행을 관찰했다 (C)
+- [x] 퍼블릭 문장 하나가 정책 전체를 퍼블릭으로 만든다. `RestrictPublicBuckets`가 켜져 있으면 B는 거부되고, 그 문장을 빼면 B가 돌아온다 (R10a, R10f)
 
 ## 실제로 겪은 함정
 
@@ -317,12 +459,17 @@ rm -f lab.env p.json hello.txt
 - **삭제한 키가 잠깐 동안은 작동했다.** 삭제 약 4초 뒤인 2번째 시도에서 거부되었다.
 - **루트도 차단 장치에서 예외가 아니다.** A3의 거부는 루트 사용자를 지목했다. 루트로 실행한 스크립트가 정책을 저장하지 못한다면
   권한보다 먼저 퍼블릭 액세스 차단을 의심한다.
+- **기본 차단 장치가 10번 행의 함정을 가린다.** `"*"`가 든 정책은 새 버킷에는 저장조차 안 된다. `BlockPublicPolicy`가
+  거부하기 때문이다. 섞인 정책을 만들려고 스크립트가 먼저 `BlockPublicPolicy`를 **껐다.** 현실에서 10번 행은 퍼블릭 문장이 전에
+  저장되었거나 차단 장치를 켜기 전에 있던 버킷에서 나타난다. 누군가 그 옆에 특정 계정 문장을 추가하고, 왜 아무 효과가 없는지
+  의아해한다.
+- **거부에는 증인이 필요하다.** R10a만으로는 "거부됨"일 뿐이다. 같은 정책이 차단 장치를 끄거나 퍼블릭 문장을 빼면 B를 통과시킨다는
+  R10d와 R10f가 있어야 의미가 생긴다.
 
 ## 후속 조치
 
 - [ ] 다음 수업을 쓴다: 버킷 단위 차단 장치와 계정 단위 차단 장치가 서로 다르면 어떻게 되는가
-- [ ] 두 번째 계정을 마련하거나, 4, 5, 6, 9, 10번 행을 영구히 `field`로 표시한다
-- [ ] 두 번째 계정에서 `RestrictPublicBuckets`를 켠 채 섞인 정책(10번 행)을 관찰한다
+- [ ] 두 계정을 한 Organization에 넣고 C부를 다시 실행해 `aws:PrincipalOrgID` 문장을 추가하고, 조직 소속이 어느 행을 바꾸는지 본다
 - [ ] 1단계에서 계정 전체 차단 장치를 켠 뒤 실습을 다시 실행하고, 새 버킷이 달라지는지 기록한다
 
 ## 출처
@@ -334,7 +481,7 @@ rm -f lab.env p.json hello.txt
 [새 버킷의 S3 기본 보안 설정](https://aws.amazon.com/about-aws/whats-new/2023/04/amazon-s3-security-best-practices-buckets-default/),
 [IAM 역할로 전환(API)](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-api.html).
 정책의 문장 하나만 퍼블릭이어도 정책 전체가 퍼블릭이 된다는 예시는 퍼블릭 액세스 차단 가이드의 스페인어판에서 읽었고,
-영문판은 다시 읽지 않았다.
+영문판은 다시 읽지 않았다. 그 동작 자체는 이후 C-R10에서 관찰했다.
 
 ## 관련 문서
 

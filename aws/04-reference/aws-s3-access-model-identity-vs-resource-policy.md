@@ -6,17 +6,16 @@ tags: [aws, s3, iam, access-control]
 stack: [aws, s3, iam]
 summary: A top-down explanation of the two places AWS looks for a "yes" (the identity's policy and the resource's policy), how they combine inside one account and across accounts, and where S3 Block Public Access sits above both, checked with a lab that ran on a real account.
 source: handson
-env: AWS CLI 2.35.11 on macOS · one standalone AWS account, home region us-east-1 · one test bucket, one IAM user, both deleted afterwards
+env: AWS CLI 2.35.11 on macOS · two standalone AWS accounts (A owns the bucket, B holds the test user), neither in an Organization, home region us-east-1 · one test bucket and two IAM users, all deleted afterwards
 verified: 2026-12-18
-verifiability: partial
-verifiability-note: The lab ran once, on one standalone account; rows 4, 5, 6, 9 and 10 need a second AWS account and stay from documentation.
-duration: 20 min to read, 15 min to run
+duration: 20 min to read, 25 min to run
 risk: low
 ---
 
-> **Status.** "The model" comes from AWS documentation, read on 2026-12-18. The lab then ran on a real account the same day:
-> Parts A and B are observed, with their output below. Part C (another AWS account) did not run, so rows 4, 5, 6, 9
-> and 10 are still documentation only, and the case table says which rows were seen.
+> **Status.** "The model" comes from AWS documentation, read on 2026-12-18. The lab then ran on two real accounts the same
+> day, with output below: Part A (the guard on one bucket), Part B (same account) and Part C (a second account). Every row
+> of the case table was seen at least once. One run, one pair of standalone accounts; accounts inside an Organization are
+> not covered.
 
 This is the concept under [[aws-account-level-guardrails]] (rung 1): before switching a guard on for the whole account,
 know what the guard looks at. It goes from the biggest idea down to the smallest, and each level uses only the one above.
@@ -79,7 +78,7 @@ April 2023), so a fresh bucket is already guarded; to see a bucket *without* the
 
 - It does not block by location. A signed-in IAM user on a home network is unaffected.
 - It does not grant access. A user with no allow anywhere is still denied.
-- It does not block a grant that names a specific account. **One exception:** S3 treats a policy as public if any single
+- It does not block a grant that names a specific account. **One exception** (seen in C-R10): S3 treats a policy as public if any single
   statement is public, so a policy that mixes `Principal: "*"` with a named account is public as a whole, and with
   `RestrictPublicBuckets` on, the named-account statement stops working too.
 
@@ -92,13 +91,13 @@ April 2023), so a fresh bucket is already guarded; to see a bucket *without* the
 | 1 | same-account user | allows | none | any | **yes** | seen (B2) |
 | 2 | same-account user | none | names that user | any | **yes** | seen (B3b) |
 | 3 | same-account user | none | none | any | **no** | seen (B1, B3a) |
-| 4 | other-account user | allows | none | any | **no** | docs only |
-| 5 | other-account user | none | names that account | any | **no** | docs only |
-| 6 | other-account user | allows | names that account | off | **yes** | docs only |
+| 4 | other-account user | allows | none | any | **no** | seen (C-R4) |
+| 5 | other-account user | none | names that account | any | **no** | seen (C-R5) |
+| 6 | other-account user | allows | names that account | off | **yes** | seen (C-R6) |
 | 7 | anyone, signed out | not applicable | `Principal: "*"` allows | off | **yes** | seen (A4) |
 | 8 | anyone, signed out | not applicable | `Principal: "*"` allows | on | **no** | seen (A6) |
-| 9 | other-account user | allows | names that account only | on | **yes** | docs only; same-account version seen (B3b) |
-| 10 | other-account user | allows | names that account **and** `"*"` in the same policy | on | **no** | docs only |
+| 9 | other-account user | allows | names that account only | on | **yes** | seen (C-R9); same-account version seen (B3b) |
+| 10 | other-account user | allows | names that account **and** `"*"` in the same policy | on | **no** | seen (C-R10a to f) |
 
 Rows 7 and 8 use the same policy; only the guard differs. That pair is the whole point of BPA. Row 10 is the trap in row 9.
 
@@ -129,13 +128,16 @@ Each of these was a real wrong turn. They are listed because the next learner wi
 4. **"`Principal: "*"` allowed but BPA 'off' — that contradicts."** The "off" was the *guard*, not the allow. Say
    "no guard" or "guard on" and the contradiction disappears; "BPA off" is a double negative that reads badly.
 5. **"A named-account grant always survives BPA."** Not if the same policy also holds a public statement (row 10). This
-   one was stated too flatly in the lesson that produced this page, and corrected after reading the documentation.
+   one was stated too flatly in the lesson that produced this page, corrected after reading the documentation, and then
+   seen to be true in C-R10.
 
 ## Lab
 
 Part A needs only the current credentials and touches one test bucket, not the account setting. Part B needs a non-root
-identity. Part C cannot run here. The test file is the word `hello`; it was publicly readable for about a minute in A4 and
-A5, then closed in A6. The account had no buckets and no IAM users before, and has none after.
+identity in the same account. Part C needs a second account: account A owns the bucket, account B holds a test user. The
+test file is the word `hello`; it was publicly readable for about a minute in A4 and A5, and for a few seconds in C-R10e.
+Account A had no buckets and no IAM users before and has none after. Account B had one IAM user of its own, which was not
+touched, plus the test user, which was deleted.
 
 ### Part A — the guard on one bucket (root credentials were enough)
 
@@ -285,10 +287,151 @@ rm -f lab.env p.json hello.txt
 | `head-bucket` after deleting | `404 Not Found` |
 | account afterwards | 0 IAM users, 0 buckets, no account-wide guard, as before |
 
-### Part C — cross-account (did not run)
+### Part C — across two accounts
 
-Rows 4 to 6, 9 and 10 need a second AWS account, which this series does not have. They stay "from documentation" until
-one exists.
+Account B's own admin user (not the root user) created a second test user with no permissions and one access key. Account
+A's bucket policy named B's **account** (`arn:aws:iam::<B_ID>:root`), the usual way to let another account's identities
+in. Row 6 and row 9 differ only in the guard. Row 10 puts `Principal: "*"` and the named account in **one** policy.
+
+Two things the script does on purpose: an `AccessDenied` must be seen three times in a row before it counts (a removal can
+lag), and an `EXIT` trap deletes everything even if a step fails halfway.
+
+```bash title="partc.sh"
+#!/usr/bin/env bash
+# Cross-account cases. Account A = default profile (owns the bucket). Account B = profile lab-b (admin, used only to create the test user).
+set -u
+export AWS_PAGER=""
+unset AWS_PROFILE AWS_DEFAULT_PROFILE
+A_ID=$(aws sts get-caller-identity --query Account --output text)
+B_ID=$(aws sts get-caller-identity --profile lab-b --query Account --output text)
+[ "$A_ID" != "$B_ID" ] || { echo "same account, stop"; exit 1; }
+BUCKET=handson-s3-xacct-$(date +%s)
+U=handson-lab-b-reader
+mask() { sed -e "s/$A_ID/<A_ID>/g" -e "s/$B_ID/<B_ID>/g"; }
+a() { aws "$@"; }
+b() { aws --profile lab-b "$@"; }
+
+cleanup() {
+  echo "--- cleanup"
+  a s3api delete-bucket-policy --bucket $BUCKET >/dev/null 2>&1
+  a s3api delete-object --bucket $BUCKET --key hello.txt >/dev/null 2>&1
+  a s3api delete-bucket --bucket $BUCKET >/dev/null 2>&1
+  for p in $(b iam list-user-policies --user-name $U --query 'PolicyNames[]' --output text 2>/dev/null); do b iam delete-user-policy --user-name $U --policy-name $p; done
+  for k in $(b iam list-access-keys --user-name $U --query 'AccessKeyMetadata[].AccessKeyId' --output text 2>/dev/null); do b iam delete-access-key --user-name $U --access-key-id $k; done
+  b iam delete-user --user-name $U >/dev/null 2>&1
+  rm -f lab-b.env p.json hello.txt
+  echo "A bucket gone: $(a s3api head-bucket --bucket $BUCKET 2>&1 | grep -o '404' | head -1)"
+  echo "B users left: $(b iam list-users --query 'Users[].UserName' --output text)"
+  echo "B user keys file removed: $([ -e lab-b.env ] && echo NO || echo yes)"
+}
+trap cleanup EXIT
+
+# what the B test user sees when reading A's object
+lab_get() { local out; out=$(env bash -c 'source lab-b.env; aws s3api get-object --bucket "'$BUCKET'" --key hello.txt /dev/null --query ContentLength --output text 2>&1'); case "$out" in [0-9]*) echo OK;; *) echo "$out" | grep -o 'AccessDenied\|NoSuchKey\|InvalidAccessKeyId\|SignatureDoesNotMatch' | head -1 | grep . || echo "UNPARSED: $(echo "$out" | tr -d '\n' | head -c 80)";; esac; }
+# OK: first time we see it. AccessDenied: must be seen 3 times in a row (a removal can lag).
+expect() { local want=$1 got n streak=0
+  for n in $(seq 1 10); do got=$(lab_get)
+    if [ "$got" = "$want" ]; then streak=$((streak+1)); [ "$want" = OK ] && { echo "OK (attempt $n)"; return 0; }; [ $streak -ge 3 ] && { echo "$want x3 (settled by attempt $n)"; return 0; }
+    else streak=0; fi; sleep 4; done; echo "WANTED $want, LAST $got after 10 attempts"; return 1; }
+guard() { a s3api put-public-access-block --bucket $BUCKET --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=$1,RestrictPublicBuckets=$2; }
+b_identity_allow() { b iam put-user-policy --user-name $U --policy-name lab-allow --policy-document "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::$BUCKET/*\"}]}"; }
+b_identity_none() { b iam delete-user-policy --user-name $U --policy-name lab-allow >/dev/null 2>&1; }
+named_stmt() { echo "{\"Sid\":\"NamedAccount\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::$B_ID:root\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::$BUCKET/*\"}"; }
+star_stmt() { echo "{\"Sid\":\"Everyone\",\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::$BUCKET/*\"}"; }
+put_policy() { a s3api put-bucket-policy --bucket $BUCKET --policy "{\"Version\":\"2012-10-17\",\"Statement\":[$1]}"; }
+
+echo "== setup"
+a s3api create-bucket --bucket $BUCKET --region us-east-1 >/dev/null && echo hello > hello.txt && a s3api put-object --bucket $BUCKET --key hello.txt --body hello.txt >/dev/null && echo "A: bucket + hello.txt created, guard=$(a s3api get-public-access-block --bucket $BUCKET --query 'PublicAccessBlockConfiguration.[BlockPublicAcls,IgnorePublicAcls,BlockPublicPolicy,RestrictPublicBuckets]' --output text | tr '\t' ',')"
+b iam create-user --user-name $U >/dev/null && echo "B: user created (no permissions)"
+umask 077
+b iam create-access-key --user-name $U --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text | awk '{print "export AWS_ACCESS_KEY_ID=" $1 "\nexport AWS_SECRET_ACCESS_KEY=" $2}' > lab-b.env
+echo "B: key stored, mode $(stat -f '%Lp' lab-b.env)"
+for i in 1 2 3 4 5 6; do r=$(env bash -c 'source lab-b.env; aws sts get-caller-identity --query Arn --output text 2>&1'); case "$r" in arn:*) echo "B user works: $(echo $r | mask)"; break;; *) sleep 4;; esac; done
+
+echo "== row 4: B identity allows, no bucket policy, guard all on"
+guard true true >/dev/null; b_identity_allow
+echo "R4   $(expect AccessDenied)"
+echo "== row 5: no B identity policy, bucket policy names B account, guard all on"
+b_identity_none; put_policy "$(named_stmt)" && echo "   (named-account policy saved with guard fully on)"
+echo "R5   $(expect AccessDenied)"
+echo "== row 9: B identity allows + bucket policy names B account, guard all on"
+b_identity_allow
+echo "R9   $(expect OK)"
+echo "== row 6: same, bucket guard removed"
+a s3api delete-public-access-block --bucket $BUCKET
+echo "R6   $(expect OK)"
+echo "== row 10: ONE policy with '*' AND the named account; BlockPublicPolicy off (so it can be saved), RestrictPublicBuckets on"
+guard false true >/dev/null
+put_policy "$(star_stmt),$(named_stmt)" && echo "   (mixed policy saved)"
+echo "R10a B user, mixed policy, RestrictPublicBuckets on:   $(expect AccessDenied)"
+echo "R10b account A's own root reads it (signed):           $(a s3api get-object --bucket $BUCKET --key hello.txt /dev/null --query ContentLength --output text 2>&1 | grep -o '^[0-9]*\|AccessDenied' | head -1)"
+echo "R10c anonymous GET:                                    $(curl -s -o /dev/null -w '%{http_code}' https://$BUCKET.s3.amazonaws.com/hello.txt)"
+echo "== control: same mixed policy, RestrictPublicBuckets off (bucket briefly public, 'hello' only)"
+guard false false >/dev/null
+echo "R10d B user, mixed policy, guard off:                  $(expect OK)"
+echo "R10e anonymous GET, guard off (control):               $(curl -s -o /dev/null -w '%{http_code}' https://$BUCKET.s3.amazonaws.com/hello.txt)"
+guard false true >/dev/null
+echo "== remove only the '*' statement, RestrictPublicBuckets back on"
+put_policy "$(named_stmt)" && echo "   (named-only policy saved)"
+echo "R10f B user, named-only policy, RestrictPublicBuckets on: $(expect OK)"
+```
+
+```bash
+bash partc.sh
+```
+
+Output, 2026-12-18 (account ids masked by the script):
+
+```text
+== setup
+A: bucket + hello.txt created, guard=True,True,True,True
+B: user created (no permissions)
+B: key stored, mode 600
+B user works: arn:aws:iam::<B_ID>:user/handson-lab-b-reader
+== row 4: B identity allows, no bucket policy, guard all on
+R4   AccessDenied x3 (settled by attempt 3)
+== row 5: no B identity policy, bucket policy names B account, guard all on
+   (named-account policy saved with guard fully on)
+R5   AccessDenied x3 (settled by attempt 4)
+== row 9: B identity allows + bucket policy names B account, guard all on
+R9   OK (attempt 2)
+== row 6: same, bucket guard removed
+R6   OK (attempt 1)
+== row 10: ONE policy with '*' AND the named account; BlockPublicPolicy off (so it can be saved), RestrictPublicBuckets on
+   (mixed policy saved)
+R10a B user, mixed policy, RestrictPublicBuckets on:   AccessDenied x3 (settled by attempt 3)
+R10b account A's own root reads it (signed):           6
+R10c anonymous GET:                                    403
+== control: same mixed policy, RestrictPublicBuckets off (bucket briefly public, 'hello' only)
+R10d B user, mixed policy, guard off:                  OK (attempt 1)
+R10e anonymous GET, guard off (control):               200
+== remove only the '*' statement, RestrictPublicBuckets back on
+   (named-only policy saved)
+R10f B user, named-only policy, RestrictPublicBuckets on: OK (attempt 1)
+--- cleanup
+A bucket gone: 404
+B users left: metacogpe01
+B user keys file removed: yes
+```
+
+| Step | Observed | Row |
+|---|---|---|
+| R4 B's identity policy allows, no bucket policy, guard on | `AccessDenied` x3 | 4 |
+| R5 no identity policy in B, bucket policy names B's account, guard on | `AccessDenied` x3; the policy saved fine with the guard fully on | 5 |
+| R9 identity policy allows **and** bucket policy names B's account, guard on | `OK` | 9 |
+| R6 same, bucket guard removed | `OK` | 6 |
+| R10a one policy holding `"*"` **and** B's account, `RestrictPublicBuckets` on, B reads | `AccessDenied` x3 | 10 |
+| R10b account A's own root, same moment | read `6` bytes | the guard spares the bucket owner |
+| R10c anonymous GET, same moment | `403` | public part is neutralised |
+| R10d same policy, guard off, B reads | `OK` | the guard, not the policy, caused R10a |
+| R10e same policy, guard off, anonymous GET | `200` | the control: it really was public |
+| R10f remove only the `"*"` statement, guard on, B reads | `OK` | removing the public statement restores B's access |
+
+R10d and R10f are what make R10a mean something. A denial alone could be a typo in the policy or a delay; the same policy
+working with the guard off, and working again with only the public statement removed, narrows it to the guard.
+
+Cleanup proved itself in the same output: bucket `404`, B left with only its own user, secrets file removed. B's test key
+went away with the user and was not separately tried afterwards.
 
 ## Verification checklist
 
@@ -299,7 +442,8 @@ one exists.
 - [x] An identity policy alone, and a bucket policy alone, each grant a same-account user access; neither grants none (B1 to B3)
 - [x] An explicit `Deny` in either policy overrides an `Allow` in the other (B4)
 - [x] Nothing is left behind: key rejected, bucket `404`, 0 users, 0 buckets
-- [ ] Cross-account rows 4 to 6, 9 and 10 observed on a second account
+- [x] Cross-account rows 4, 5, 6, 9 and 10 observed on a second account (C)
+- [x] One public statement makes the whole policy public: with `RestrictPublicBuckets` on, B is denied, and removing that statement restores B (R10a, R10f)
 
 ## Where this bit us
 
@@ -317,12 +461,17 @@ one exists.
 - **The deleted key still worked for a moment.** It was rejected on the 2nd attempt, about 4 seconds after deletion.
 - **Root is not exempt from the guard.** A3's denial named the root user. If a script run as root cannot save a policy,
   look at Block Public Access before looking at permissions.
+- **The default guard hides the row 10 trap.** A policy with `"*"` cannot even be saved on a fresh bucket, because
+  `BlockPublicPolicy` rejects it. To build the mixed policy the script had to turn `BlockPublicPolicy` **off** first. In
+  real life row 10 appears on a bucket whose public statement was saved earlier, or before the guard was turned on, and
+  someone later adds a named-account statement beside it and wonders why it does nothing.
+- **A denial needs a witness.** R10a alone says "denied". It means something because R10d and R10f show the same
+  policy allowing B when the guard is off or the public statement is gone.
 
 ## Follow-ups
 
 - [ ] Write the next lesson: what happens when the bucket guard and the account guard disagree
-- [ ] Obtain a second account, or mark rows 4 to 6, 9 and 10 `field` permanently
-- [ ] Observe the mixed-policy case (row 10) on a second account, with `RestrictPublicBuckets` on
+- [ ] Re-run Part C with both accounts in one Organization and add an `aws:PrincipalOrgID` statement, to see whether org membership changes any row
 - [ ] Re-run the lab after rung 1 turns the guard on for the whole account, and record whether a new bucket then differs
 
 ## Sources
@@ -334,7 +483,7 @@ AWS documentation, read through search results on 2026-12-18:
 [S3 default security settings for new buckets](https://aws.amazon.com/about-aws/whats-new/2023/04/amazon-s3-security-best-practices-buckets-default/),
 [Switch to an IAM role (API)](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-api.html).
 The example that one public statement makes a whole policy public was read on the Spanish-language page of the Block
-Public Access guide; the English page was not re-read.
+Public Access guide; the English page was not re-read. The behaviour itself was then observed in C-R10.
 
 ## Related
 

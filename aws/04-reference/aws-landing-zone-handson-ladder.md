@@ -31,7 +31,7 @@ Ordered by blast radius, not by topic. A rung never needs anything the earlier r
 | # | Document | What it teaches | Touches | Undo | Status |
 |---|---|---|---|---|---|
 | 0 | [[aws-account-baseline-audit]] | read the account's state; where each check lies | nothing | n/a | written, ran 2026-12-18 |
-| 0b | [[aws-s3-access-model-identity-vs-resource-policy]] | the two places a "yes" is written, and what Block Public Access does and does not look at | one test bucket, one test IAM user | delete both | written, ran 2026-12-18 (cross-account rows from docs only) |
+| 0b | [[aws-s3-access-model-identity-vs-resource-policy]] | the two places a "yes" is written, and what Block Public Access does and does not look at | one test bucket, two test IAM users (one per account) | delete all | written, ran 2026-12-18 |
 | 1 | [[aws-account-level-guardrails]] | Block Public Access, EBS default encryption, password policy; and getting off the root key | the one account | one command each | not started |
 | 2 | [[aws-iam-permission-boundary]] | a permission boundary caps what a delegated admin can create | one test role | delete the role | not started |
 | 3 | [[aws-tag-guardrail-iam-conditions]] | enforce tags at create time with condition keys, see the denial | one test role | delete the policy | not started |
