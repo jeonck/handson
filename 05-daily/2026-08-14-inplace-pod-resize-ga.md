@@ -2,10 +2,14 @@
 title: Topic of the day — in-place Pod resize goes GA in Kubernetes 1.35
 date: 2026-08-14
 domain: daily
-tags: [daily, container-orchestration, not-executed]
+tags: [daily, container-orchestration]
 stack: [kubernetes, kubectl, kind]
-summary: Resize a running Pod's CPU and memory without recreating it — GA and on by default since Kubernetes 1.35 — and see exactly which resource needs a restart to apply and which doesn't. Not executed — the scheduled run could not start a cluster, so which resource restarts is taken from the KEP rather than watched.
+summary: Resize a running Pod's CPU and memory without recreating it — GA and on by default since Kubernetes 1.35 — and watch which resource needs a restart to apply and which doesn't, plus a `kubectl patch --type merge` variant that looks equally plausible and fails outright.
 source: daily-topic
+env: kind v0.33.0, node image kindest/node:v1.35.5@sha256:ce977ae6d65918d0b58a5f8b5e940429c2ce42fa3a5619ec2bbc60b949c0ac95 (kubectl client v1.37.4, server v1.35.5 — client exceeds server by more than one minor version; kind warns about it but every command below still worked) · Docker 29.4.2
+verified: 2026-12-21
+duration: 30–40 min
+risk: low
 ---
 
 ## Why this topic
@@ -18,11 +22,9 @@ Command syntax throughout is from the official task doc, [Resize CPU and Memory 
 
 ## 30-minute lab
 
-> **Not executed in this run.** This is a scheduled run with no user in the loop, and `kind create cluster` sits behind an approval prompt this sandbox cannot answer (`docker ps` — read-only — works; `kind get clusters` does not). Every command below is copied from the official docs task page linked above or built from the confirmed kind node-image digest below. Nobody has watched it run yet — treat it the way [[2026-08-11-prometheus-3-13-lts]] treats its own unexecuted lab: run it and check the Follow-ups box before trusting the output shown here.
-
 ### 1. Cluster, pinned to a build where the feature is GA
 
-kind v0.32.0 (published 2026-06-02) ships a pre-built node image for Kubernetes v1.35.5 ([release notes](https://github.com/kubernetes-sigs/kind/releases/tag/v0.32.0)):
+kind v0.32.0 (published 2026-06-02) ships a pre-built node image for Kubernetes v1.35.5 ([release notes](https://github.com/kubernetes-sigs/kind/releases/tag/v0.32.0)). This run used kind v0.33.0 with the same pinned `--image` digest — the node image, not the kind binary version, is what fixes the Kubernetes version:
 
 ```bash
 kind create cluster --name resize-demo \
@@ -62,22 +64,24 @@ kubectl wait --for=condition=Ready pod/resize-demo --timeout=60s
 kubectl get pod resize-demo -o jsonpath='{.status.containerStatuses[0].restartCount}{"\n"}'
 ```
 
-Expected: `0` — this is the baseline the two resizes below get compared against.
+Observed: `0` — this is the baseline the two resizes below get compared against.
 
 ### 3. Resize CPU — no restart expected
 
 The resize subresource is mandatory here: a plain `kubectl patch` against `spec.containers[*].resources` without `--subresource resize` is rejected, because that field stays immutable outside this specific path (see Traps).
 
+The official task page's command takes no `--type` flag at all, so it runs as kubectl's default strategic merge patch:
+
 ```bash
-kubectl patch pod resize-demo --type merge --subresource resize \
-  -p '{"spec":{"containers":[{"name":"pause","resources":{"requests":{"cpu":"150m"},"limits":{"cpu":"300m"}}}]}}'
+kubectl patch pod resize-demo --subresource resize \
+  --patch '{"spec":{"containers":[{"name":"pause","resources":{"requests":{"cpu":"150m"},"limits":{"cpu":"300m"}}}]}}'
 ```
 
 ### 4. Resize memory — restart expected
 
 ```bash
-kubectl patch pod resize-demo --type merge --subresource resize \
-  -p '{"spec":{"containers":[{"name":"pause","resources":{"requests":{"memory":"80Mi"},"limits":{"memory":"150Mi"}}}]}}'
+kubectl patch pod resize-demo --subresource resize \
+  --patch '{"spec":{"containers":[{"name":"pause","resources":{"requests":{"memory":"80Mi"},"limits":{"memory":"150Mi"}}}]}}'
 ```
 
 ### Verify
@@ -93,7 +97,7 @@ kubectl get pod resize-demo -o jsonpath='{.status.containerStatuses[0].resources
 kubectl get pod resize-demo -o jsonpath='{.status.observedGeneration}/{.metadata.generation}{"\n"}'
 ```
 
-Expected: restart count `0` right after step 3, `1` right after step 4 — same Pod, same command shape, different outcome because of the `resizePolicy` set in step 2. `status.containerStatuses[0].resources` shows the new numbers in both cases; `observedGeneration` equal to `metadata.generation` means the kubelet has fully caught up. If the two generation numbers differ, the resize is still `PodResizeInProgress` — check `kubectl describe pod resize-demo` for the condition's `message` field before assuming step 3 or 4 finished.
+Observed on this run: restart count `0` right after step 3, `1` right after step 4 — same Pod, same command shape, different outcome because of the `resizePolicy` set in step 2. `status.containerStatuses[0].resources` showed the new numbers both times (`{"limits":{"cpu":"300m","memory":"100Mi"},"requests":{"cpu":"150m","memory":"50Mi"}}` after step 3, memory bumped to 150Mi/80Mi after step 4). `observedGeneration` matched `metadata.generation` (`2/2`, then `3/3`) within the few seconds this check was run after each patch — on a kind control-plane node with nothing else contending for the kubelet, the resize finished before anyone could have caught it mid-flight, so **the "check `kubectl describe pod` if they differ" advice below is unexercised** — this run never saw them differ, only read about `PodResizeInProgress` in the docs. `kubectl describe pod resize-demo` did show the transition as events rather than a status condition: `ResizeStarted` → (for step 4 only) `Killing: ... resize requires restart` → `ResizeCompleted`, each carrying the generation number it applied.
 
 ### Clean up
 
@@ -103,11 +107,26 @@ kind delete cluster --name resize-demo
 
 ## Traps
 
-**A plain `kubectl patch`/`kubectl edit` against a running Pod's `resources` field fails, and the error doesn't say "use the resize subresource."** `spec.containers[*].resources` is immutable through the normal Pod update path; it only became mutable through `--subresource resize`. Whoever tries the obvious `kubectl edit pod` first gets a validation error that reads like resize isn't supported at all, rather than "you're patching the wrong path."
+**`kubectl patch --type merge --subresource resize` is not what the docs show, and it fails in a confusing way.** An earlier, unexecuted draft of this lab added `--type merge` to the patch command, reasoning that merge patch is the usual tool for changing one field without touching others. Run against this Pod it rejected the patch twice, differently each time:
 
-**Memory shrink is best-effort, not guaranteed.** The docs are explicit that decreasing memory has no OOM protection — the kubelet applies the lower limit and the container can be OOM-killed if it's still using more than the new limit allows. That is a real restart, but it is not the `resizePolicy`-driven restart this lab demonstrates; it looks the same in `restartCount` and needs `kubectl describe pod` to tell apart from a clean resize-triggered restart.
+```
+# merge patch naming only the CPU subfields:
+The Pod "resize-demo" is invalid:
+* spec.containers[0].resources.requests: Forbidden: resource requests cannot be removed
+* spec.containers[0].resources.limits: Forbidden: resource limits cannot be removed
+* spec: Forbidden: only cpu and memory resources are mutable
 
-**QoS class cannot change under a resize.** A resize that would flip the Pod from `Guaranteed` to `Burstable` (or vice versa) is rejected outright rather than partially applied — worth checking before assuming any request/limit combination is resizable.
+# merge patch naming both cpu and memory explicitly, same values as already set:
+The Pod "resize-demo" is invalid: spec: Forbidden: only cpu and memory resources are mutable
+```
+
+JSON Merge Patch (RFC 7386, what `--type merge` selects) replaces list-typed fields like `spec.containers` wholesale rather than merging each container by name, so the API server sees an attempt to drop everything on the container the patch didn't spell out — including `resizePolicy` and `image` — and rejects it as touching more than cpu/memory. The official task page's command takes **no `--type` flag**, which runs as kubectl's default strategic merge patch; that patch type merges the `containers` list by its `name` key and leaves every other field alone. Copying a patch command and "helpfully" pinning its type is exactly the kind of edit this repository exists to catch before it reaches a real Pod.
+
+**A plain `kubectl patch` against a running Pod's `resources` field fails, and the error doesn't say "use the resize subresource."** Observed: `The Pod "resize-demo" is invalid: spec: Forbidden: pod updates may not change fields other than ...` followed by a diff of the rejected change — `spec.containers[*].resources` is immutable through the normal Pod update path; it only became mutable through `--subresource resize`. Whoever tries the obvious `kubectl edit pod` first gets a validation error that reads like resize isn't supported at all, rather than "you're patching the wrong path."
+
+**Memory shrink is best-effort, not guaranteed.** The docs are explicit that decreasing memory has no OOM protection — the kubelet applies the lower limit and the container can be OOM-killed if it's still using more than the new limit allows. That is a real restart, but it is not the `resizePolicy`-driven restart this lab demonstrates; it looks the same in `restartCount` and needs `kubectl describe pod` to tell apart from a clean resize-triggered restart. Not independently exercised this run — only the clean `RestartContainer` path above was triggered.
+
+**QoS class cannot change under a resize.** A resize that would flip the Pod from `Burstable` to `Guaranteed` (or vice versa) is rejected outright rather than partially applied. Observed by setting `requests.cpu`/`requests.memory` equal to the then-current `limits` on this Burstable Pod: `The Pod "resize-demo" is invalid: spec: Invalid value: "Burstable": Pod QOS Class may not change as a result of resizing` — worth checking before assuming any request/limit combination is resizable.
 
 ## If we applied this here
 
@@ -122,5 +141,5 @@ kind delete cluster --name resize-demo
 ## Related
 
 [[schedulable-node-budget]] — the node-budget runbook this feature changes the cost model for.
-[[2026-08-11-prometheus-3-13-lts]] — same sandbox limitation, same "run it and check the box" pattern for the unexecuted lab.
+[[2026-12-02-kubectl-debug-default-profile]] — a different Kubernetes default that quietly changed behavior, same "copy the command exactly, don't improve it" lesson.
 [[topics]] — why this topic was selected.
