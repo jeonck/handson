@@ -28,6 +28,11 @@ See [[ingress-nginx-to-gateway-api-migration]] — the consolidated migration ru
 `URLRewrite`, CRD-ownership, and same-node-NodePort false-pass lessons (§6–8, lesson C) feed into,
 synthesized but not yet run.
 
+See also [[etcd-snapshot-backup-restore]] — the consolidated etcd backup/restore runbook built from
+this document's section 5 and lesson D (the `etcdctl`/`etcdutl` restore-verb trap) alongside
+[[cka-practice-cluster-and-checks-that-lie]]'s static-pod drill. The systemd-service restore step
+there is flagged unverified — this document's own restore follow-up below is exactly that gap.
+
 [[onprem-3node-kubeadm-ubuntu]] builds this same cluster by hand. This builds it with one
 `ansible-playbook`, then puts Envoy Gateway in front of two backends.
 
@@ -645,7 +650,7 @@ Use a shell function. Separately, macOS has no `timeout` — use `ssh -o Connect
 ## Follow-ups
 
 - [ ] Re-run lesson B's port test with the security group narrowed to the kubeadm page's port list, to see which kubespray component fails first 📅 2026-12-12
-- [ ] Verify the etcd restore path end to end on this cluster — snapshot, stop etcd, `etcdutl` restore, start, confirm a key written before the snapshot is back 📅 2026-12-05
+- [ ] Verify the etcd restore path end to end on this cluster — snapshot, stop etcd, `etcdutl` restore, start, confirm a key written before the snapshot is back 📅 2026-12-05 — drafted as [[etcd-snapshot-backup-restore]] Step 3b, explicitly marked unverified there; still not actually run
 - [ ] Build the same cluster with nodes in two subnets, where `vxlanMode: Always` and `CrossSubnet` actually diverge 📅 2026-12-19
 - [ ] Give the gateway a real LoadBalancer via `metallb_enabled` and re-run the node-to-node matrix, which should go all-200. Note from [[metallb-pin-loadbalancer-ip]]: on MetalLB 0.14.8 the pin annotation is `metallb.universe.tf/` 📅 2026-12-12
 
@@ -660,6 +665,8 @@ different CNI modes; only lesson B is what kubespray gives you.
 kind, with the chart installing the CRDs itself.
 [[the-layer-under-the-three-node-lab]] — why these three nodes are EC2 rather than hardware, and
 what that leaves unproven.
+[[etcd-snapshot-backup-restore]] — the consolidated etcd backup/restore runbook this document's
+section 5 and lesson D feed into, alongside [[cka-practice-cluster-and-checks-that-lie]].
 [[ingress-nginx-to-gateway-api-migration]] — the consolidated runbook this document's Gateway API
 findings feed into, alongside [[2026-08-07-gateway-api]] and
 [[2026-11-19-ingress-nginx-retirement-gateway-api-migration]].

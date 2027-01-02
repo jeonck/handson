@@ -27,6 +27,9 @@ risk: medium
 > instead). Those four are still unproven on hardware. The Terraform that builds the harness is at
 > `terraform-aws-lab/lab20-onprem-k8s-verify`.
 
+See [[etcd-snapshot-backup-restore]] — the answer to this document's standing "Set up etcd backups"
+follow-up below, synthesized from two other documents but not yet run on this cluster.
+
 Three physical or virtual machines you own, from a fresh Ubuntu install to a pod you can `kubectl get` from your laptop. No cloud provider, no load balancer, no shared storage — the plain case that on-prem work actually starts from.
 
 **One control plane, two workers.** This is not an HA control plane: losing the control-plane node loses the API server. That is a deliberate trade for a first cluster — stacked etcd HA needs at least three control-plane nodes and a load balancer in front of the API, which is a different document.
@@ -657,11 +660,12 @@ inherited from upstream rather than seen here:
 - [ ] Give the cluster a default StorageClass — a bare cluster has none, so any PVC stays `Pending`. Procedure in [[longhorn-storage-onprem]], verified on EC2 but not on this cluster
 - [ ] Give the cluster working `type: LoadBalancer` services — on-prem has no cloud load balancer, so they stay `Pending` until something answers. Procedure in [[metallb-l2-onprem]], verified on a bridge but not on this LAN
 - [ ] Replace `admin.conf` sharing with per-user credentials before a second person needs access
-- [ ] Set up etcd backups — a single control plane means etcd is the whole cluster
+- [ ] Set up etcd backups — a single control plane means etcd is the whole cluster. Procedure drafted as [[etcd-snapshot-backup-restore]] Step 3a, verified on kind but not yet run on this cluster
 - [ ] Write down the upgrade path before the next minor release lands
 
 ## Related
 
 [[argocd-helm-ha-install]] — the natural next step once this cluster is up, though its HA values assume three schedulable nodes and an ingress controller that this document does not install.
 [[pod-crashloopbackoff]] — for when the first workload does not come up. The `CreateContainerError` and scheduling branches cover most bring-up failures.
+[[etcd-snapshot-backup-restore]] — the backup procedure this document's Follow-ups has carried unactioned since 2026-08-08.
 [[k8s-node-drain-replace]] — how to take one of these three nodes out later. With two workers, draining one puts everything on the other; check capacity first.

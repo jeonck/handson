@@ -17,6 +17,10 @@ risk: low
 > **Verified 2026-09-03.** Every state transition below was produced on the cluster in `env`, in both
 > directions — each check was watched passing on a correct answer and on a wrong one.
 
+See [[etcd-snapshot-backup-restore]] — the consolidated etcd backup/restore runbook built from this
+document's section 2, alongside [[onprem-k8s-kubespray-envoy-gateway]]'s systemd-service topology;
+synthesized but not yet run on a real cluster.
+
 The CKA is graded on the end state of a cluster, not on what you typed. **That makes the verification
 command the whole game**, and the ones that come to hand first tend to pass no matter what you did.
 This page runs four tasks in the exam's shape and pairs each with two checks: the reassuring one and
@@ -530,3 +534,4 @@ outcomes still works when you predicted the wrong one**, and one designed to con
 [[k8s-node-drain-replace]] — draining a node deliberately, rather than discovering one that stopped reporting.
 [[crossplane-cloud-resources-as-crds]] — a status field standing in for the property it claims to verify.
 [[chrome-devtools-protocol-testing]] — two more checks that could not fail, and the known-good input that exposed them.
+[[etcd-snapshot-backup-restore]] — the standalone runbook section 2's save/restore/verify sequence was promoted into, generalized to kubespray's systemd-service etcd too.
